@@ -201,7 +201,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
-Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (default `ON`), `NDP_SANITIZE` (default `OFF`) and `NDP_WARNINGS_AS_ERRORS` (default `OFF`, enabled in CI).
+Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (default `ON`), `NDP_SANITIZE` (default `OFF`) and `NDP_WARNINGS_AS_ERRORS` (default `OFF`).
 
 ### Executables
 
