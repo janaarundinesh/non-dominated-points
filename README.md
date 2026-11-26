@@ -2,7 +2,7 @@
 
 A C++17 implementation and experimental study of the **maxima-of-a-point-set problem**: given N points in d-dimensional space, find all points that are not dominated by any other point (the "non-dominated" or "Pareto-optimal" points).
 
-The project implements the divide-and-conquer **MAXIMA2** algorithm and its **FILTER** merge-step subroutine, following the classical treatment of the maxima problem in computational geometry (Preparata & Shamos, *Computational Geometry: An Introduction*), and benchmarks it against a brute-force baseline. MPI prototypes implement three distributed strategies for the same problem.
+The project implements the divide-and-conquer **MAXIMA2** algorithm and its **FILTER** merge-step subroutine, following the classical treatment of the maxima problem in computational geometry (Preparata & Shamos, *Computational Geometry: An Introduction*), and benchmarks it against a brute-force baseline. MPI programs implement four distributed strategies for the same problem.
 
 ---
 
@@ -50,6 +50,7 @@ non-dominated-points/
 │   ├── mpi_ring_method.cpp            # Ring / round-robin implementation
 │   ├── mpi_fan_in_out.cpp             # Fan-out / reduction-tree implementation
 │   ├── mpi_marry_go_round_method.cpp  # Marry-go-round implementation
+│   ├── mpi_maxima2.cpp                # Distributed MAXIMA2 (divide and conquer)
 │   └── mpi_items.hpp                  # Flat-buffer conversions shared by the MPI programs
 │
 ├── DataSets/                  # Generated benchmark inputs, grouped by dimension (5D-10D)
@@ -132,6 +133,8 @@ python3 scripts/create_testcases.py --seed 7   # reproducible values
 
 Both steps work in place on disjoint ranges of one contiguous buffer. Each recursive call partitions its range and compacts its result to the front, so no level copies its input; `MAXIMA2` allocates exactly one working copy of the point set and returns the maxima already compacted.
 
+`MPI_Maxima2` distributes `MAXIMA2` itself rather than reusing a different strategy: rank 0 sorts the input, every rank takes a contiguous slice of that order and computes the maxima of its slice with the sequential recursion, and neighbouring groups of slices are then merged pairwise with the same `FILTER` step, so the merge tree is the recursion's own shape. Slices are cut at tie boundaries, so two points that share the last coordinate never land in different slices; without that rule the `d-1` threshold argument would drop points on ties that nothing dominates. The sort is the part that stays sequential, which the phase timings make visible.
+
 ### 5. FILTER — Recursive Merge Step
 
 `FILTER(U, V, d)` computes, for two point sets `U` and `V`, the subset of `U` not dominated by any point of `V`. It recurses by equipartitioning `V` and splitting `U` at the corresponding threshold, recursing three ways (`U2` vs `V2`, `U1` vs `V1`, and `U1` vs `V2` with one fewer dimension). The third sub-problem is applied to the survivors of the second, which is the same intersection without materialising two intermediate sets. It bottoms out at a linear-time 2D sweep (`FILTER2`) once only two coordinates remain relevant, plus a few cheap base cases (`U` empty, `V` empty, `|V| = 1`, `d = 1`).
@@ -212,6 +215,7 @@ Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (defa
 | `differential_test`    | Randomized comparison against the brute-force reference        |
 | `MPI_Ringmethod`       | Ring / round-robin distributed maxima                          |
 | `MPI_FanInOut`         | Fan-out / reduction-tree distributed maxima                    |
+| `MPI_Maxima2`          | Distributed `MAXIMA2`: divide and conquer over sorted slices   |
 | `MPI_Marrygomethod`    | Marry-go-round distributed maxima                              |
 
 ### Run

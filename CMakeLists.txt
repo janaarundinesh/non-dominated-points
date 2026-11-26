@@ -194,6 +194,11 @@ if(NDP_ENABLE_MPI)
         add_executable(MPI_FanInOut mpi_src/mpi_fan_in_out.cpp)
         target_link_libraries(MPI_FanInOut PRIVATE MPI::MPI_CXX nondom)
 
+        # Distributed MAXIMA2: the divide-and-conquer recursion with each rank
+        # owning one slice of the globally ordered data.
+        add_executable(MPI_Maxima2 mpi_src/mpi_maxima2.cpp)
+        target_link_libraries(MPI_Maxima2 PRIVATE MPI::MPI_CXX nondom)
+
         # Correctness of the distributed programs. They only ever printed their
         # result, so nothing checked them automatically; each is now run on an
         # 8-point fixture whose answer is 4 maxima, at the process counts where
@@ -211,6 +216,20 @@ if(NDP_ENABLE_MPI)
             # The bound is generous for eight points, but it is what turns a
             # deadlock (or an MPI runtime that hangs in MPI_Finalize) into a
             # failed test instead of a suite that has to be interrupted.
+            # The divide-and-conquer program also has a one-process path: no
+            # merge round runs at all, so it is checked separately from the
+            # pairwise rounds above.
+            foreach(count 1 2 3 4)
+                ndp_add_test(mpi_maxima2_p${count} 20
+                    ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
+                    ${count} ${MPIEXEC_PREFLAGS}
+                    $<TARGET_FILE:MPI_Maxima2>
+                    ${MPI_TEST_DATASET})
+                set_tests_properties(mpi_maxima2_p${count} PROPERTIES
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mpi_work
+                    PASS_REGULAR_EXPRESSION "Final maxima: 4")
+            endforeach()
+
             foreach(count 1 2 3)
                 ndp_add_test(mpi_marry_go_round_p${count} 20
                     ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
