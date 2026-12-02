@@ -76,6 +76,7 @@ non-dominated-points/
 ├── plots/
 │   ├── make_figures.py        # Regenerates every figure below
 │   ├── common.py              # Paths, loaders, colours, theory curves
+│   ├── fig_algorithms.py      # algorithm_*.png: how each parallel program works, at P = 8
 │   ├── fig_serial.py          # serial_runtime.png, serial_speedup.png
 │   ├── fig_complexity.py      # complexity.png (growth against the bound)
 │   ├── fig_output.py          # output_size.png, dataset_variance.png

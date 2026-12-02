@@ -49,8 +49,10 @@ Preparata and Shamos. The implementation has been validated against
 hand-constructed test datasets and benchmarked empirically across varying
 input sizes. This document summarizes the problem definition, algorithmic
 approach, implementation structure, validation methodology, and the
-benchmarking results obtained to date, and outlines the parallelization
-work (MPI, CUDA) planned as the next stage of the project.
+benchmarking results obtained to date. Five MPI programs parallelise the
+problem: three distribute the brute-force method and two distribute
+\textsc{Maxima2} itself; the report describes all five and outlines the
+remaining work (cluster measurements, CUDA).
 \end{abstract}
 
 \tableofcontents
@@ -264,6 +266,142 @@ programs (\texttt{MPI\_Ringmethod}, \texttt{MPI\_FanInOut},
 All tests are registered with CTest.
 
 \lstinputlisting[language={},caption={CMakeLists.txt}, label=lst:cmake]{CMakeLists.txt}
+
+% =================================================================
+\section{Parallel Implementations}
+% =================================================================
+
+All five MPI programs start the same way: rank 0 reads the input and
+distributes it, every process computes the maxima of its own share, and
+the partial results are then combined. They differ in how the shares are
+formed and how the partial results meet. The figures in this section draw
+each program for $P = 8$ processes and follow the code in
+\texttt{mpi\_src/}; Table~\ref{tab:alg-overview} compares them.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{The five parallel programs at $P = 8$. Transfers count the
+rank-to-rank data movements after the initial scatter.}
+\label{tab:alg-overview}
+\begin{tabular}{p{2.6cm}p{3.1cm}p{3.6cm}p{1.9cm}r}
+\toprule
+program & local work per rank & how partial results meet & rounds & transfers \\
+\midrule
+Ring & brute force, $N/8$ points & token passed to the next rank; gather & 7 hops & 56 \\
+Fan-in / fan-out & brute force, $N/8$ points & binomial tree, pairwise merge & 3 steps & 7 \\
+Marry-go-round & brute force, $N/8$ points & $2P$ halves rotate, every pair meets once; gather & 14 rounds + barriers & 196 \\
+\textsc{Maxima2}, merge tree (A) & sort on rank 0; \textsc{Maxima2} on 1 slab & binomial tree, \textsc{Filter} lower against higher & 3 steps & 7 \\
+\textsc{Maxima2}, slabs (B) & sort on rank 0; \textsc{Maxima2} on 2 slabs & one all-gather, one \textsc{Filter} round; gather & 1 all-gather & 56 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Distributed Brute Force}
+
+The first three programs split the input into $P$ equal shares in the
+order it was read, and each process finds the maxima of its share with
+the brute-force method. A point that is maximal in its share can still be
+dominated by a point of another share, so the partial results have to be
+compared with each other.
+
+\paragraph{Ring.} The local maxima travel as a token around a ring of
+processes. In each of $P - 1$ hops a process sends the token it holds to
+the next rank and receives one from the previous rank; it then removes the
+points of its own maxima that the token dominates and the points of the
+token that its own maxima dominate, and passes the reduced token on.
+After $P - 1$ hops every share has met every other, and the survivors are
+gathered on rank 0 (Figure~\ref{fig:alg-ring}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_ring.png}
+\caption{Ring method. Panel 3 shows, for each hop and rank, whose token
+that rank is checking.}
+\label{fig:alg-ring}
+\end{figure}
+
+\paragraph{Fan-in / fan-out.} After the scatter (fan-out), the partial
+maxima are combined up a binomial tree (fan-in): at step $s = 1, 2, 4$ a
+rank $r$ with $r \bmod 2s = 0$ receives the maxima of rank $r + s$ and
+merges them with its own, and the sender stops. After $\log_2 P = 3$
+steps rank 0 holds the result, so no separate gather is needed
+(Figure~\ref{fig:alg-fan}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_fan_in_out.png}
+\caption{Fan-in / fan-out method.}
+\label{fig:alg-fan}
+\end{figure}
+
+\paragraph{Marry-go-round.} Each process splits its maxima into two
+halves, giving $2P$ halves in total. The halves then rotate through the
+processes as in a round-robin tournament (circle method): rank 0 keeps
+its first half fixed, and in each of $2P - 2$ rounds every other half
+moves one place, after which every process filters the two halves it
+holds against each other. Every pair of halves from different processes
+meets exactly once --- for $P = 8$, 112 pairs in 14 rounds --- so a point
+that survives every meeting is a maximum of the whole set. A barrier
+closes every round, and the survivors are gathered on rank 0
+(Figure~\ref{fig:alg-marry}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_marry_go_round.png}
+\caption{Marry-go-round method. Panel 3 lists, for every round, the two
+halves each rank compares; half $h$ comes from rank $\lfloor h/2
+\rfloor$.}
+\label{fig:alg-marry}
+\end{figure}
+
+\subsection{Distributed \textsc{Maxima2}}
+
+The two remaining programs distribute the divide-and-conquer algorithm
+itself. Rank 0 sorts the input by the last coordinate $x_d$ and cuts it
+into slabs of consecutive points, moving any cut that would separate equal
+values of $x_d$ to the nearer edge of their group. Every point of a higher
+slab is then strictly larger in $x_d$ than every point of a lower slab, so
+a point can only be dominated from a higher slab, and combining two slabs
+is exactly the merge step of \textsc{Maxima2}: the maxima of the lower
+slab are filtered against those of the higher slab with \textsc{Filter}
+on the remaining $d - 1$ coordinates, while the maxima of the higher slab
+are kept unchanged. Each process computes the maxima of its own slabs with
+the sequential \textsc{Maxima2}.
+
+\paragraph{Version A: merge tree.} With one slab per process, the slab
+maxima are combined up the same binomial tree as in the fan-in method,
+but each merge is a \textsc{Filter} of the lower slabs against the higher
+ones (Figure~\ref{fig:alg-tree}). Half of the active processes drop out at
+every level, and the last merge runs on rank 0 alone.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_maxima2_tree.png}
+\caption{Distributed \textsc{Maxima2}, version A (merge tree).}
+\label{fig:alg-tree}
+\end{figure}
+
+\paragraph{Version B: one filter round.} The input is cut into $2P$ slabs
+and rank $r$ owns slabs $r$ and $2P - 1 - r$. After the local
+\textsc{Maxima2}, one all-gather gives every process the maxima of all
+slabs, and every process then filters each of its own slab maxima against
+the maxima of all higher slabs, independently of the others. This is
+enough: if a point is dominated by a point of a higher slab that is not
+itself a slab maximum, a maximum of that slab dominates it as well. The
+lowest slabs have the most to filter against, and pairing slab $r$ with
+slab $2P - 1 - r$ gives every process the same number of slab pairs,
+$2P - 1 = 15$ for $P = 8$ (Figure~\ref{fig:alg-slab}). The survivors are
+gathered on rank 0.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_maxima2_slab.png}
+\caption{Distributed \textsc{Maxima2}, version B (one filter round).
+Panel 3 marks, for each slab, the higher slabs it is filtered against,
+coloured by the owning rank.}
+\label{fig:alg-slab}
+\end{figure}
 
 % =================================================================
 \section{Validation}
