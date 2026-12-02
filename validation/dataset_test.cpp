@@ -111,6 +111,36 @@ int main()
     Check(!LoadPointSet(short_point.string()).has_value(),
           "a point with missing coordinates is rejected");
 
+    // A negative count must not wrap around to a huge size_t.
+    const fs::path negative = WriteFile(directory, "negative.txt",
+                                        "2 -1\n1 2\n");
+    Check(!LoadPointSet(negative.string()).has_value(),
+          "a negative point count is rejected");
+
+    const fs::path negative_dimensions = WriteFile(
+        directory, "negative_dimensions.txt", "-2 1\n1 2\n");
+    Check(!LoadPointSet(negative_dimensions.string()).has_value(),
+          "a negative dimension is rejected");
+
+    // A header far larger than the file must fail as a short file, not by
+    // allocating for every declared point first.
+    const fs::path huge = WriteFile(directory, "huge.txt",
+                                    "2 99999999999\n1 2\n");
+    Check(!LoadPointSet(huge.string()).has_value(),
+          "a header that overstates the point count is rejected");
+
+    const fs::path overflow = WriteFile(
+        directory, "overflow.txt", "2 999999999999999999999999\n1 2\n");
+    Check(!LoadPointSet(overflow.string()).has_value(),
+          "a point count beyond size_t is rejected");
+
+    // Declares two points, supplies three: the extra data would otherwise be
+    // ignored without notice.
+    const fs::path extra = WriteFile(directory, "extra.txt",
+                                     "2 2\n1 2\n3 4\n5 6\n");
+    Check(!LoadPointSet(extra.string()).has_value(),
+          "a dataset with more points than declared is rejected");
+
     // Ordinary formatting variations must still load: extra blank lines,
     // trailing whitespace, and a file that does not end with a newline.
     const fs::path messy = WriteFile(directory, "messy.txt",

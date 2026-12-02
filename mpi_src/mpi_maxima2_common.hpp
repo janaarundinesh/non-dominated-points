@@ -285,6 +285,8 @@ inline std::optional<PointSet> LoadOnRoot(
 
     MPI_Bcast(shape, 2, MPI_UINT64_T, 0, MPI_COMM_WORLD);
 
+    RequireIntCounts(shape[0], shape[1], rank);
+
     dimensions = shape[0];
     num_points = shape[1];
 
