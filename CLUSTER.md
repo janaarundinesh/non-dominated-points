@@ -110,7 +110,7 @@ You only build again after changing the code; copy the changed files first (step
 
 ```bash
 sbatch jobs/mpi_brute_force.sbatch
-sbatch jobs/mpi_maxima2.sbatch
+sbatch jobs/mpi_dnc.sbatch
 sbatch jobs/mpi_multi_node.sbatch
 sbatch jobs/serial.sbatch
 sbatch jobs/worst_case_mpi.sbatch    # submit after serial has finished, see below
@@ -121,7 +121,7 @@ sbatch jobs/worst_case_mpi.sbatch    # submit after serial has finished, see bel
 | `build` | 1 | configures and builds in `build/` (Release, `-O3`), runs the 37 tests | 30 min |
 | `serial` | 1, exclusive | `MAXIMA2` and brute force on Test1–Test6; `MAXIMA2` up to 10⁶ points with memory; both algorithms on the antichain | 4 h |
 | `mpi_brute_force` | 1, exclusive | the marry-go-round phase breakdown; then the marry-go-round, ring and fan-in/fan-out at P = 1–10, 12, 16, 20 | 8 h |
-| `mpi_maxima2` | 1, exclusive | both distributed `MAXIMA2` versions at P = 1–10, 12, 16, 20, in 5D and 10D at 10⁴, 10⁵ and 10⁶ points, after a correctness check | 4 h |
+| `mpi_dnc` | 1, exclusive | the three distributed `MAXIMA2` versions at P = 1–10, 12, 16, 20, in 5D and 10D at 10⁴, 10⁵ and 10⁶ points, after a correctness check | 4 h |
 | `worst_case_mpi` | 1, exclusive | the three MPI programs on the antichain | 6 h |
 | `mpi_multi_node` | 8 × 16 tasks | one node against several nodes, P = 1 … 128 (section 2.4) | 12 h |
 
@@ -131,7 +131,7 @@ Each job refuses to start without the binaries from `build/` or without the data
 
 **Do not rebuild while measurement jobs are running or waiting.** The build replaces `build/`, and every measurement run must use the same binaries.
 
-Every job writes a log `ndp-<job name>-<job id>.log` in the repository root. Look at a running job with `tail ndp-mpi-maxima2-<job id>.log`.
+Every job writes a log `ndp-<job name>-<job id>.log` in the repository root. Look at a running job with `tail ndp-mpi-dnc-<job id>.log`.
 
 A repeated job starts its CSVs afresh. The files of the earlier run are renamed with a time stamp, not deleted.
 
@@ -143,7 +143,7 @@ Name jobs to submit only those (the build is always included):
 
 ```bash
 jobs/submit_all.sh
-jobs/submit_all.sh mpi_maxima2 mpi_multi_node
+jobs/submit_all.sh mpi_dnc mpi_multi_node
 ```
 
 ### 2.4 Single node against several nodes
@@ -179,13 +179,13 @@ Settings are passed with `--export=ALL,...`; the `sbatch` options in a job scrip
 
 ```bash
 # more repetitions and other process counts on one node with 32 cores
-sbatch --ntasks=32 --export=ALL,NP="1 2 4 8 16 24 32",REPS=5 jobs/mpi_maxima2.sbatch
+sbatch --ntasks=32 --export=ALL,NP="1 2 4 8 16 24 32",REPS=5 jobs/mpi_dnc.sbatch
 
 # a longer time limit
 sbatch --time=24:00:00 jobs/mpi_multi_node.sbatch
 
 # another partition
-sbatch --partition=<name> jobs/mpi_maxima2.sbatch
+sbatch --partition=<name> jobs/mpi_dnc.sbatch
 ```
 
 | Setting | Meaning |
@@ -259,7 +259,7 @@ NDP_DATA_ROOT=cluster_data python3 plots/make_figures.py
 `NDP_DATA_ROOT` makes every figure script read `cluster_data/results/` and `cluster_data/plots/data/`, and write to `cluster_data/figures/`. These figures are the same set as on your computer, but from the cluster measurements:
 - the serial runtime, speed-up, complexity, memory and worst-case figures;
 - the marry-go-round figures;
-- the five `mpi_maxima2_*` figures.
+- the five `mpi_dnc_*` figures.
 
 The tie and dataset-variance figures are not measured on the cluster, so they are skipped with a note. A figure is also skipped, with a note, if a job ran with fewer `DIMS` or `TESTS` than the figure shows: the sequential figures need all six dimensions, as the `serial` job measures them by default.
 

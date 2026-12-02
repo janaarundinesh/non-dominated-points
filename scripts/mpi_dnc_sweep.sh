@@ -1,22 +1,23 @@
 #!/bin/bash
-# The two distributed versions of MAXIMA2 over process counts, on the uniform
-# datasets: one row per run in ../results/mpi_maxima2_{tree,slab}_benchmark.csv
-# and, with the phase split, in ../results/mpi_maxima2_{tree,slab}_timing.csv.
+# The three distributed versions of MAXIMA2 over process counts, on the uniform
+# datasets: one row per run in
+# ../results/mpi_dnc_{tree,allgather,rotation}_benchmark.csv and, with the
+# phase split, in ../results/mpi_dnc_{tree,allgather,rotation}_timing.csv.
 # The finished timing files are copied to plots/data/, where the figure scripts
 # read them. Afterwards the sequential MAXIMA2 is timed on the same inputs into
-# plots/data/mpi_maxima2_sequential.csv, so that the speed-ups compare runs of
+# plots/data/mpi_dnc_sequential.csv, so that the speed-ups compare runs of
 # one session: between sessions the same binary can differ by 10 % or more.
 #
 # The programs write relative to their working directory ("../results"), so
 # run this from a build directory whose parent is the repository:
 #
-#   cd build && ../scripts/mpi_maxima2_sweep.sh
+#   cd build && ../scripts/mpi_dnc_sweep.sh
 #
 # The campaign starts with fresh CSVs: files left by an earlier run are moved
 # aside with a time stamp. Only the CSVs of the programs in PROGRAMS are
 # touched, so one program can be measured again on its own:
 #
-#   cd build && PROGRAMS=MPI_Maxima2Tree ../scripts/mpi_maxima2_sweep.sh
+#   cd build && PROGRAMS=MPI_DnC_Tree ../scripts/mpi_dnc_sweep.sh
 
 set -euo pipefail
 
@@ -24,7 +25,7 @@ NP=${NP:-"1 2 3 4 5 6 7 8 9 10"}
 REPS=${REPS:-3}
 DIMS=${DIMS:-"5 10"}
 TESTS=${TESTS:-"5 6 7"}
-PROGRAMS=${PROGRAMS:-"MPI_Maxima2Tree MPI_Maxima2Slab"}
+PROGRAMS=${PROGRAMS:-"MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation"}
 
 for program in $PROGRAMS; do
     if [ ! -x "./$program" ]; then
@@ -39,8 +40,9 @@ stamp=$(date +%Y%m%d-%H%M%S)
 
 csv_name() {
     case "$1" in
-        MPI_Maxima2Tree) echo mpi_maxima2_tree ;;
-        MPI_Maxima2Slab) echo mpi_maxima2_slab ;;
+        MPI_DnC_Tree) echo mpi_dnc_tree ;;
+        MPI_DnC_AllGather) echo mpi_dnc_allgather ;;
+        MPI_DnC_Rotation) echo mpi_dnc_rotation ;;
         *) echo "unknown program $1" >&2; exit 1 ;;
     esac
 }
@@ -80,7 +82,7 @@ for program in $PROGRAMS; do
 done
 
 if [ -x ./large_benchmark ]; then
-    sequential=../plots/data/mpi_maxima2_sequential.csv
+    sequential=../plots/data/mpi_dnc_sequential.csv
     rm -f "$sequential"
 
     for d in $DIMS; do

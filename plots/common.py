@@ -39,7 +39,7 @@ ANTICHAIN_CSV = DATA_DIR / "worst_case_all_maxima.csv"
 ANTICHAIN_MPI_CSV = DATA_DIR / "worst_case_mpi_scaling.csv"
 VARIANCE_CSV = DATA_DIR / "dataset_variance.csv"
 TIES_CSV = DATA_DIR / "tie_benchmark.csv"
-DC_SEQUENTIAL_CSV = DATA_DIR / "mpi_maxima2_sequential.csv"
+DC_SEQUENTIAL_CSV = DATA_DIR / "mpi_dnc_sequential.csv"
 
 DIMENSIONS = [5, 6, 7, 8, 9, 10]
 
@@ -92,8 +92,9 @@ DC_PHASES = [
 DC_PHASE_COLOR = dict(zip([key for key, _ in DC_PHASES], CATEGORICAL_8))
 
 DC_PROGRAMS = {
-    "tree": ("mpi_maxima2_tree", "MAXIMA2 merge tree (A)", CATEGORICAL[0]),
-    "slab": ("mpi_maxima2_slab", "MAXIMA2 slabs, one filter round (B)", CATEGORICAL[1]),
+    "tree": ("mpi_dnc_tree", "DnC tree (1)", CATEGORICAL[0]),
+    "allgather": ("mpi_dnc_allgather", "DnC all-gather (2)", CATEGORICAL[1]),
+    "rotation": ("mpi_dnc_rotation", "DnC rotation (3)", CATEGORICAL[6]),
 }
 MARRY_GO_ROUND_COLOR = CATEGORICAL[2]
 SEQUENTIAL_STYLE = {"color": TEXT, "lw": 1.1, "ls": (0, (5, 3))}
@@ -301,6 +302,9 @@ def load_dc_timing(program, directory=DATA_DIR):
     for key in ["local_maxima", "exchanged_points"]:
         result[key] = result[key].astype(int)
 
+    if "filter_imbalance" not in result.columns:
+        result["filter_imbalance"] = np.nan
+
     return result
 
 
@@ -314,7 +318,7 @@ def load_dc_antichain(program):
 
 def sequential_reference():
     """The sequential MAXIMA2 to compare the distributed versions with: the run
-    that mpi_maxima2_sweep.sh makes in the same session if it is there, else the
+    that mpi_dnc_sweep.sh makes in the same session if it is there, else the
     serial suite."""
     reference = sequential_maxima2()
 

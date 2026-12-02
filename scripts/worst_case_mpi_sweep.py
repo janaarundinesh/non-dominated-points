@@ -22,9 +22,9 @@ The distributed MAXIMA2 programs are measured the same way, with their own
 label and scaling file:
 
     python3 scripts/worst_case_mpi_sweep.py \
-        --mpi-binary build/MPI_Maxima2Slab \
-        --dataset-tool build/antichain_dataset --algorithm mpi_maxima2_slab \
-        --scaling-output plots/data/worst_case_mpi_maxima2_slab_scaling.csv \
+        --mpi-binary build/MPI_DnC_Rotation \
+        --dataset-tool build/antichain_dataset --algorithm mpi_dnc_rotation \
+        --scaling-output plots/data/worst_case_mpi_dnc_rotation_scaling.csv \
         --processes 1 2 4 8 10 --dimensions 5 10 --points 10000 100000
 
 Run from a build configured with -DNDP_ENABLE_MPI=ON.

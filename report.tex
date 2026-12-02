@@ -49,9 +49,9 @@ Preparata and Shamos. The implementation has been validated against
 hand-constructed test datasets and benchmarked empirically across varying
 input sizes. This document summarizes the problem definition, algorithmic
 approach, implementation structure, validation methodology, and the
-benchmarking results obtained to date. Five MPI programs parallelise the
-problem: three distribute the brute-force method and two distribute
-\textsc{Maxima2} itself; the report describes all five and outlines the
+benchmarking results obtained to date. Six MPI programs parallelise the
+problem: three distribute the brute-force method and three distribute
+\textsc{Maxima2} itself; the report describes all six and outlines the
 remaining work (cluster measurements, CUDA).
 \end{abstract}
 
@@ -216,8 +216,8 @@ non-dominated-points/
 |-- include/                     (headers; dominance.hpp holds the
 |                                 inline dominance predicates)
 |-- mpi_src/                     (ring, fan-in/fan-out, marry-go-round,
-|                                 distributed MAXIMA2: merge tree and
-|                                 slab filter)
+|                                 distributed MAXIMA2: DnC tree,
+|                                 all-gather and rotation)
 |-- tools/                       (large-input, worst-case and tie
 |                                 benchmarks, input generators)
 |-- DataSets/                    (benchmark inputs, 5D-10D)
@@ -238,7 +238,7 @@ non-dominated-points/
 |   |-- common.py                (loaders, colours, expected maxima)
 |   |-- fig_serial.py, fig_complexity.py, fig_output.py,
 |   |   fig_memory.py, fig_worst_case.py, fig_ties.py,
-|   |   fig_mpi.py, fig_mpi_maxima2.py
+|   |   fig_mpi.py, fig_mpi_dnc.py
 |   |-- data/                    (measurement CSVs read by the figures)
 |   `-- figures/
 |-- results/                     (generated benchmark CSVs)
@@ -259,10 +259,11 @@ The project is built with CMake and produces the MAXIMA2 and brute-force
 benchmark drivers (\texttt{Maxima\_method}, \texttt{brute\_force}), the
 large-input, worst-case and tie benchmark programs with their input
 generators, nine test programs, and --- when an MPI installation is
-available --- five MPI programs: the three distributed brute-force
+available --- six MPI programs: the three distributed brute-force
 programs (\texttt{MPI\_Ringmethod}, \texttt{MPI\_FanInOut},
-\texttt{MPI\_Marrygomethod}) and the two distributed versions of
-\textsc{Maxima2} (\texttt{MPI\_Maxima2Tree}, \texttt{MPI\_Maxima2Slab}).
+\texttt{MPI\_Marrygomethod}) and the three distributed versions of
+\textsc{Maxima2} (\texttt{MPI\_DnC\_Tree}, \texttt{MPI\_DnC\_AllGather},
+\texttt{MPI\_DnC\_Rotation}).
 All tests are registered with CTest.
 
 \lstinputlisting[language={},caption={CMakeLists.txt}, label=lst:cmake]{CMakeLists.txt}
@@ -271,7 +272,7 @@ All tests are registered with CTest.
 \section{Parallel Implementations}
 % =================================================================
 
-All five MPI programs start the same way: rank 0 reads the input and
+All six MPI programs start the same way: rank 0 reads the input and
 distributes it, every process computes the maxima of its own share, and
 the partial results are then combined. They differ in how the shares are
 formed and how the partial results meet. The figures in this section draw
@@ -281,7 +282,7 @@ each program for $P = 8$ processes and follow the code in
 \begin{table}[htbp]
 \centering
 \small
-\caption{The five parallel programs at $P = 8$. Transfers count the
+\caption{The six parallel programs at $P = 8$. Transfers count the
 rank-to-rank data movements after the initial scatter.}
 \label{tab:alg-overview}
 \begin{tabular}{p{2.6cm}p{3.1cm}p{3.6cm}p{1.9cm}r}
@@ -291,8 +292,9 @@ program & local work per rank & how partial results meet & rounds & transfers \\
 Ring & brute force, $N/8$ points & token passed to the next rank; gather & 7 hops & 56 \\
 Fan-in / fan-out & brute force, $N/8$ points & binomial tree, pairwise merge & 3 steps & 7 \\
 Marry-go-round & brute force, $N/8$ points & $2P$ halves rotate, every pair meets once; gather & 14 rounds + barriers & 196 \\
-\textsc{Maxima2}, merge tree (A) & sort on rank 0; \textsc{Maxima2} on 1 slab & binomial tree, \textsc{Filter} lower against higher & 3 steps & 7 \\
-\textsc{Maxima2}, slabs (B) & sort on rank 0; \textsc{Maxima2} on 2 slabs & one all-gather, one \textsc{Filter} round; gather & 1 all-gather & 56 \\
+DnC tree (1) & sort on rank 0; \textsc{Maxima2} on 1 slab & binomial tree, \textsc{Filter} lower against higher & 3 steps & 7 \\
+DnC all-gather (2) & sort on rank 0; \textsc{Maxima2} on 2 slabs & one all-gather, one \textsc{Filter} round; gather & 1 all-gather & 56 \\
+DnC rotation (3) & sort on rank 0; \textsc{Maxima2} on 2 slabs & $2P$ slabs rotate, \textsc{Filter} lower against higher; gather & 14 rounds & 196 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -357,8 +359,8 @@ halves each rank compares; half $h$ comes from rank $\lfloor h/2
 
 \subsection{Distributed \textsc{Maxima2}}
 
-The two remaining programs distribute the divide-and-conquer algorithm
-itself. Rank 0 sorts the input by the last coordinate $x_d$ and cuts it
+The three remaining programs distribute the divide-and-conquer (DnC)
+algorithm itself. Rank 0 sorts the input by the last coordinate $x_d$ and cuts it
 into slabs of consecutive points, moving any cut that would separate equal
 values of $x_d$ to the nearer edge of their group. Every point of a higher
 slab is then strictly larger in $x_d$ than every point of a lower slab, so
@@ -369,7 +371,7 @@ on the remaining $d - 1$ coordinates, while the maxima of the higher slab
 are kept unchanged. Each process computes the maxima of its own slabs with
 the sequential \textsc{Maxima2}.
 
-\paragraph{Version A: merge tree.} With one slab per process, the slab
+\paragraph{Method 1: DnC tree (\texttt{MPI\_DnC\_Tree}).} With one slab per process, the slab
 maxima are combined up the same binomial tree as in the fan-in method,
 but each merge is a \textsc{Filter} of the lower slabs against the higher
 ones (Figure~\ref{fig:alg-tree}). Half of the active processes drop out at
@@ -377,12 +379,12 @@ every level, and the last merge runs on rank 0 alone.
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\textwidth]{plots/figures/algorithm_maxima2_tree.png}
-\caption{Distributed \textsc{Maxima2}, version A (merge tree).}
+\includegraphics[width=\textwidth]{plots/figures/algorithm_dnc_tree.png}
+\caption{Distributed \textsc{Maxima2}, method 1 (DnC tree).}
 \label{fig:alg-tree}
 \end{figure}
 
-\paragraph{Version B: one filter round.} The input is cut into $2P$ slabs
+\paragraph{Method 2: DnC all-gather (\texttt{MPI\_DnC\_AllGather}).} The input is cut into $2P$ slabs
 and rank $r$ owns slabs $r$ and $2P - 1 - r$. After the local
 \textsc{Maxima2}, one all-gather gives every process the maxima of all
 slabs, and every process then filters each of its own slab maxima against
@@ -396,11 +398,38 @@ gathered on rank 0.
 
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=\textwidth]{plots/figures/algorithm_maxima2_slab.png}
-\caption{Distributed \textsc{Maxima2}, version B (one filter round).
+\includegraphics[width=\textwidth]{plots/figures/algorithm_dnc_allgather.png}
+\caption{Distributed \textsc{Maxima2}, method 2 (DnC all-gather).
 Panel 3 marks, for each slab, the higher slabs it is filtered against,
 coloured by the owning rank.}
 \label{fig:alg-slab}
+\end{figure}
+
+Every process of method 2 filters against nearly all slab maxima, about
+$(2P-1)/2P$ of them, so the filter phase does not shrink as processes are
+added; it grows, because more slabs leave more slab maxima.
+
+\paragraph{Method 3: DnC rotation (\texttt{MPI\_DnC\_Rotation}).} The
+split and the local \textsc{Maxima2} are those of method 2, but the slab
+maxima are combined by the rotation of the marry-go-round: rank 0 keeps
+slab 0 and the other $2P - 1$ slabs move one place per round, so that in
+$2P - 1$ rounds, the first being the pair a rank starts with, every pair
+of slabs is held by one process exactly once (Figure~\ref{fig:alg-rot}).
+When two slabs meet, only the lower one is filtered against the higher
+one; the higher slab cannot be dominated from below and is not checked.
+The slabs shrink as they travel, and a point may be dropped against a
+slab that has itself lost points. The result is still exact: a slab
+maximum that is not a maximum of the input is dominated by a maximum of
+the input in a higher slab, which is never removed and meets its slab in
+some round. Each process now runs $2P - 1$ small filters instead of one
+against nearly all slab maxima, and holds only two slabs at a time.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/algorithm_dnc_rotation.png}
+\caption{Distributed \textsc{Maxima2}, method 3 (DnC rotation). Panel 3
+lists the pair of slabs every rank holds in each round, lower slab first.}
+\label{fig:alg-rot}
 \end{figure}
 
 % =================================================================
@@ -473,11 +502,11 @@ recursion, the four algorithm tests are built a second time with both
 cut-offs disabled, so that every base case of \textsc{Filter} and every
 tie path of \textsc{Maxima2} is exercised on small inputs as well. When
 MPI is available, each MPI program is also run under CTest with several
-process counts. The two distributed versions of \textsc{Maxima2} are run
+process counts. The three distributed versions of \textsc{Maxima2} are run
 with \texttt{--verify}, which makes rank 0 compare the complete result
 with a sequential computation, on a small fixture and on two tie-heavy
 inputs of 3\,000 points at three and eight processes. In total CTest runs
-37 tests.
+45 tests.
 
 \noindent At the current stage, all 37 tests pass in the release build,
 and the tests that do not need MPI also pass in a build with the address
@@ -510,7 +539,7 @@ into \texttt{plots/figures/}.
 
 All numbers below were measured on one machine (Apple M4 with four
 performance and six efficiency cores, Apple clang 21, \texttt{-O3},
-MPICH 5.0.1). The comparison of all five methods on the same inputs, with
+MPICH 5.0.1). The comparison of all six methods on the same inputs, with
 the evidence for why each one is slow or fast, is in the separate comparison
 report (\texttt{comparison\_report.pdf}).
 
@@ -582,19 +611,24 @@ slower than \textsc{Maxima2} (Figure~\ref{fig:worstcase}).
 \paragraph{Parallel versions.} The distributed brute force
 (marry-go-round) does not reach the sequential \textsc{Maxima2} at any
 process count up to ten: its cross-filter between the shares does not
-shrink with the number of processes. Both distributed versions of
+shrink with the number of processes. All three distributed versions of
 \textsc{Maxima2} are faster than the sequential algorithm from two
-processes on for inputs of $10^5$ points and more, with a best speed-up of
-3.1 at $10^6$ points in 10D (Figure~\ref{fig:dcspeedup}). They are limited
-by the sort on rank 0, which caps the speed-up in 5D at about five, and by
-merge work that grows with the number of slabs. Measurements on the
+processes on for inputs of $10^5$ points and more
+(Figure~\ref{fig:dcspeedup}). At $10^6$ points in 10D the tree and the
+all-gather version reach a speed-up of 3.1 at seven processes, and the
+rotation 3.4 at ten, where it is still improving: its filter shrinks from
+0.63\,s at two processes to 0.44\,s at ten, while those of the other two
+grow with the number of slabs. Its exchanges, which include waiting for the
+neighbours' filter, grow instead, to 0.79\,s at ten. All three are limited
+in 5D by the sort on rank 0, which caps the speed-up there at about five;
+they reach 1.7 to 1.8. Measurements on the
 cluster, on one node and on up to eight nodes with up to 128 processes,
 are prepared as SLURM jobs.
 
 \begin{figure}[h]
 \centering
-\includegraphics[width=\textwidth]{plots/figures/mpi_maxima2_speedup.png}
-\caption{Speed-up of the two distributed versions of \textsc{Maxima2} over
+\includegraphics[width=\textwidth]{plots/figures/mpi_dnc_speedup.png}
+\caption{Speed-up of the three distributed versions of \textsc{Maxima2} over
 the sequential algorithm, measured in the same session.}
 \label{fig:dcspeedup}
 \end{figure}
@@ -618,17 +652,17 @@ smaller dimensions can be produced with the generator script if needed.
     partitions and a linear plane sweep, a range-based implementation of
     both algorithms with one shared workspace, a validating point-set
     interface, CMake build system with the benchmark drivers, nine test
-    programs and five MPI programs, two of which distribute
-    \textsc{Maxima2} itself (a merge tree and a one-round slab filter),
+    programs and six MPI programs, three of which distribute
+    \textsc{Maxima2} itself (DnC tree, all-gather and rotation),
     correctness validation against 16
     hand-crafted test cases, a randomized differential test and targeted
     tests for ties and for each part of the merge step, and a
     benchmarking pipeline over five to ten dimensions with automated plot
     generation.
     \item \textbf{In progress / next steps:} replace the sort on rank 0
-    of the distributed \textsc{Maxima2} by a parallel sort, reduce the
-    data the slab version exchanges, and run all parallel programs on the
-    cluster again with the current code.
+    of the distributed \textsc{Maxima2} by a parallel sort, overlap the
+    exchanges of the rotation version with its filter, and run all
+    parallel programs on the cluster again with the current code.
 \end{itemize}
 
 % =================================================================
@@ -640,14 +674,14 @@ The following extensions are planned for the next phase of the project:
 \begin{itemize}
     \item \textbf{MPI implementation} --- three distributed
     strategies (ring, fan-in/fan-out, marry-go-round) have been
-    implemented for the pairwise formulation, and two for
+    implemented for the pairwise formulation, and three for
     \textsc{Maxima2} itself: the input is sorted by the last coordinate
     and cut into slabs, each rank solves its slabs with the sequential
     algorithm, and the slab maxima are combined with \textsc{Filter},
-    either pairwise up a merge tree or in a single round after one
-    all-gather. Open points are the sequential sort on rank 0, the
-    merge work that grows with the number of slabs, and the exchanged
-    volume at cluster scale.
+    pairwise up a merge tree, in a single round after one all-gather,
+    or by rotating the slabs between ranks until every pair has met. Open points are the sequential sort on rank 0, the
+    exchanges of the rotation version, which wait on the neighbours'
+    filter, and the exchanged volume at cluster scale.
     \item \textbf{CUDA implementation} --- parallelizing the dominance
     checks and the sweep/merge steps on the GPU for large point sets.
     \item \textbf{Performance evaluation} --- measuring speedup and

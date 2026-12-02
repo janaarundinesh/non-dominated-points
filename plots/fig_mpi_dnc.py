@@ -1,19 +1,20 @@
-"""The two distributed versions of MAXIMA2 against the sequential algorithm and
-the marry-go-round.
+"""The three distributed versions of MAXIMA2 (DnC tree, all-gather and
+rotation) against the sequential algorithm and the marry-go-round.
 
-mpi_maxima2_scaling.png     wall time against P for 5D and 10D at 10^4, 10^5
-                            and 10^6 points: both distributed versions, the
-                            marry-go-round where it was measured, and the
-                            sequential MAXIMA2 as the line to beat.
-mpi_maxima2_speedup.png     speed-up over the sequential MAXIMA2, which is the
-                            honest baseline: a parallel program has to beat the
-                            best sequential one, not its own one-process run.
-mpi_maxima2_phases.png      where the wall time of each version goes.
-mpi_maxima2_volume.png      how much the merge has to handle: the slab maxima
-                            before the merge and the points moved, both
-                            relative to the size of the final result.
-mpi_maxima2_worst_case.png  the antichain, on which every point survives every
-                            merge.
+mpi_dnc_scaling.png     wall time against P for 5D and 10D at 10^4, 10^5 and
+                        10^6 points: the three distributed versions, the
+                        marry-go-round where it was measured, and the
+                        sequential MAXIMA2 as the line to beat.
+mpi_dnc_speedup.png     speed-up over the sequential MAXIMA2, which is the
+                        honest baseline: a parallel program has to beat the
+                        best sequential one, not its own one-process run.
+mpi_dnc_phases.png      where the wall time of each version goes.
+mpi_dnc_volume.png      how much the merge has to handle: the slab maxima
+                        before the merge, the points moved, both relative to
+                        the size of the final result, and how evenly the
+                        filter work is spread over the ranks.
+mpi_dnc_worst_case.png  the antichain, on which every point survives every
+                        merge.
 """
 
 import matplotlib.pyplot as plt
@@ -84,7 +85,7 @@ def scaling(timing, marry, sequential):
                 axis.set_ylabel("wall time (ms)")
 
     handles, labels = axes[1, 1].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="upper center", ncol=4, bbox_to_anchor=(0.5, 1.04))
+    figure.legend(handles, labels, loc="upper center", ncol=5, bbox_to_anchor=(0.5, 1.04))
     figure.text(
         0.5,
         -0.01,
@@ -95,11 +96,11 @@ def scaling(timing, marry, sequential):
         fontsize=8,
     )
     figure.tight_layout()
-    save(figure, "mpi_maxima2_scaling.png")
+    save(figure, "mpi_dnc_scaling.png")
 
 
 def speedup(timing, sequential):
-    figure, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    figure, axes = plt.subplots(1, len(DC_PROGRAMS), figsize=(5.2 * len(DC_PROGRAMS), 4.2), sharey=True)
 
     highest = max(
         sequential[(d, n)] / rows.total.min()
@@ -145,12 +146,13 @@ def speedup(timing, sequential):
     axes[0].legend(ncol=2, loc="lower right", fontsize=7)
     figure.text(0.5, -0.02, "Solid: 5D, dashed: 10D; lighter lines are smaller inputs.", ha="center", color=TEXT_SECONDARY, fontsize=8)
     figure.tight_layout()
-    save(figure, "mpi_maxima2_speedup.png")
+    save(figure, "mpi_dnc_speedup.png")
 
 
 def phases(timing):
-    configurations = [(program, d, 1000000) for program in DC_PROGRAMS for d in DIMS]
-    figure, axes = plt.subplots(1, len(configurations), figsize=(3.2 * len(configurations), 4.0), sharey=True)
+    figure, grid = plt.subplots(len(DIMS), len(DC_PROGRAMS), figsize=(3.6 * len(DC_PROGRAMS), 3.6 * len(DIMS)), sharey=True)
+    configurations = [(program, d, 1000000) for d in DIMS for program in DC_PROGRAMS]
+    axes = grid.ravel()
 
     for axis, (program, d, n) in zip(axes, configurations):
         data = timing[program]
@@ -168,17 +170,19 @@ def phases(timing):
         axis.set_xticklabels(data.num_processes.astype(int))
         axis.set_xlabel("processes P")
         axis.set_ylim(0, 100)
-        axis.set_title(f"{DC_PROGRAMS[program][1].split(' (')[0]}\n{d}D, N = {format_count(n)}", fontsize=9)
+        axis.set_title(f"{DC_PROGRAMS[program][1]}\n{d}D, N = {format_count(n)}", fontsize=9)
 
-    axes[0].set_ylabel("share of wall time (%)")
+    for row in grid:
+        row[0].set_ylabel("share of wall time (%)")
+
     handles, labels = axes[0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", ncol=len(DC_PHASES), bbox_to_anchor=(0.5, -0.08), fontsize=7.5)
+    figure.legend(handles, labels, loc="lower center", ncol=len(DC_PHASES), bbox_to_anchor=(0.5, -0.04), fontsize=7.5)
     figure.tight_layout()
-    save(figure, "mpi_maxima2_phases.png")
+    save(figure, "mpi_dnc_phases.png")
 
 
 def volume(timing):
-    figure, (left, right) = plt.subplots(1, 2, figsize=(11, 3.9))
+    figure, (left, right, balance) = plt.subplots(1, 3, figsize=(15, 3.9))
 
     for program, (_, label, color) in DC_PROGRAMS.items():
         data = timing[program]
@@ -192,19 +196,28 @@ def volume(timing):
             left.plot(rows.num_processes, rows.local_maxima / rows.maxima, ls=LINESTYLE[d], marker="o", color=color, label=f"{label}, {d}D")
             right.plot(rows.num_processes, rows.exchanged_points / rows.maxima, ls=LINESTYLE[d], marker="o", color=color, label=f"{label}, {d}D")
 
+            if program != "tree" and d == 10:
+                balance.plot(rows.num_processes, rows.filter_imbalance, ls=LINESTYLE[d], marker="o", color=color, label=f"{label}, {d}D")
+
     left.set_title("Slab maxima before the merge, N = 1M")
     left.set_ylabel("slab maxima / final maxima")
     right.set_title("Points moved during the merge, N = 1M")
     right.set_ylabel("points received, all ranks / final maxima")
 
-    for axis in (left, right):
+    balance.set_title("Filter work across ranks, 10D, N = 1M")
+    balance.set_ylabel("slowest rank / mean rank (filter time)")
+    balance.axhline(1.0, color=TEXT_SECONDARY, lw=0.8)
+    balance.legend(loc="upper left", fontsize=7)
+
+    for axis in (left, right, balance):
         axis.set_xlabel("processes P")
         axis.set_xticks(process_counts(timing))
 
     right.legend(loc="upper left", fontsize=7)
-    figure.text(0.5, -0.02, "Solid: 5D, dashed: 10D. The slab version always uses 2P slabs, the tree version P.", ha="center", color=TEXT_SECONDARY, fontsize=8)
+    figure.text(0.5, -0.02, "Solid: 5D, dashed: 10D. The all-gather and rotation versions use the same 2P slabs, so their lines coincide on the left; the tree uses P. "
+        "The tree is left out of the balance panel: its ranks drop out of the merge level by level by design.", ha="center", color=TEXT_SECONDARY, fontsize=8)
     figure.tight_layout()
-    save(figure, "mpi_maxima2_volume.png")
+    save(figure, "mpi_dnc_volume.png")
 
 
 def worst_case():
@@ -233,10 +246,10 @@ def worst_case():
 
     axes[0].set_ylabel("wall time (ms)")
     handles, labels = axes[0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="upper center", ncol=4, bbox_to_anchor=(0.5, 1.02))
+    figure.legend(handles, labels, loc="upper center", ncol=5, bbox_to_anchor=(0.5, 1.02))
     figure.suptitle("Antichain: every point is maximal and survives every merge", y=1.08, fontsize=10)
     figure.tight_layout()
-    save(figure, "mpi_maxima2_worst_case.png")
+    save(figure, "mpi_dnc_worst_case.png")
 
 
 def main():

@@ -52,9 +52,10 @@ non-dominated-points/
 │   ├── mpi_ring_method.cpp            # Ring / round-robin implementation
 │   ├── mpi_fan_in_out.cpp             # Fan-out / reduction-tree implementation
 │   ├── mpi_marry_go_round_method.cpp  # Marry-go-round implementation
-│   ├── mpi_maxima2_tree.cpp           # Distributed MAXIMA2, pairwise merge tree (option A)
-│   ├── mpi_maxima2_slab.cpp           # Distributed MAXIMA2, slabs + one filter round (option B)
-│   ├── mpi_maxima2_common.hpp         # Slabs, merge filter, reporting and --verify for both
+│   ├── MPI_DnC_Tree.cpp               # Distributed MAXIMA2, method 1: pairwise merge tree
+│   ├── MPI_DnC_AllGather.cpp          # Distributed MAXIMA2, method 2: one all-gather + one filter round
+│   ├── MPI_DnC_Rotation.cpp           # Distributed MAXIMA2, method 3: slabs rotate, lower filtered against higher
+│   ├── MPI_DnC_Common.hpp             # Slabs, merge filter, reporting and --verify for all three
 │   ├── mpi_items.hpp                  # Flat-buffer conversions shared by the MPI programs
 │   └── mpi_benchmark.hpp              # Phase timing and CSV output shared by the MPI programs
 │
@@ -84,9 +85,9 @@ non-dominated-points/
 │   ├── fig_worst_case.py      # worst_case.png (antichain against uniform)
 │   ├── fig_ties.py            # ties.png
 │   ├── fig_mpi.py             # mpi_scaling.png, mpi_phases.png, mpi_worst_case.png
-│   ├── fig_mpi_maxima2.py     # mpi_maxima2_*.png (the distributed MAXIMA2)
+│   ├── fig_mpi_dnc.py         # mpi_dnc_*.png (the distributed MAXIMA2)
 │   ├── fig_cluster.py         # cluster_placement_*.png (one node against several)
-│   ├── fig_comparison.py      # comparison_*.png (all five methods on the same inputs)
+│   ├── fig_comparison.py      # comparison_*.png (all six methods on the same inputs)
 │   ├── data/                  # Measurement inputs for the figures (generated, not tracked)
 │   └── figures/               # Output plots
 │
@@ -102,8 +103,8 @@ non-dominated-points/
 ├── scripts/mpi_ring_fan_sweep.sh # Ring and fan-in/fan-out over process counts
 ├── scripts/mpi_placement_sweep.sh # Packed against spread over nodes (multi-node jobs)
 ├── scripts/mpi_timing_sweep.sh   # Phase breakdown of the marry-go-round
-├── scripts/mpi_maxima2_sweep.sh  # Both distributed MAXIMA2 versions over process counts
-├── scripts/comparison_sweep.sh   # All five methods on the same inputs, in one session
+├── scripts/mpi_dnc_sweep.sh   # The three distributed MAXIMA2 versions over process counts
+├── scripts/comparison_sweep.sh   # All six methods on the same inputs, in one session
 ├── scripts/worst_case_sweep.sh   # Antichain sweep, both sequential algorithms
 ├── scripts/worst_case_mpi_sweep.py  # An MPI program on the antichain, per process count
 ├── scripts/tie_sweep.sh       # Tie-heavy inputs
@@ -111,7 +112,7 @@ non-dominated-points/
 ├── scripts/create_testcases.py   # Generates DataSets/ (5D-10D, Test1-Test7)
 ├── jobs/                      # SLURM job scripts for the cluster (see CLUSTER.md)
 ├── CLUSTER.md                 # Building, running and collecting results on the cluster
-├── comparison_report.pdf      # The five methods compared, and why each is slow or fast (source: .tex)
+├── comparison_report.pdf      # The six methods compared, and why each is slow or fast (source: .tex)
 ├── Thesis_Report.pdf
 ├── CMakeLists.txt
 └── README.md
@@ -180,16 +181,17 @@ It bottoms out at `FILTER2`, a linear sweep over the last two coordinates, which
 
 ### 6. Distributed MAXIMA2
 
-Both MPI versions start like the sequential algorithm. Rank 0 sorts the input by the last coordinate and cuts it into slabs of consecutive points; a cut that would separate points with equal last coordinates moves to the nearer edge of their group, so a point of a higher slab is always strictly larger on that coordinate than every point of a lower slab. Every rank computes the maxima of its slabs with the sequential `MAXIMA2`. Merging two slabs is then exactly the merge step of `MAXIMA2`: the lower slab's maxima are filtered against the higher slab's on the other `d-1` coordinates with `FILTER`, and the higher slab's maxima all survive. The two programs differ in how the slabs are combined:
+All three MPI versions start like the sequential algorithm. Rank 0 sorts the input by the last coordinate and cuts it into slabs of consecutive points; a cut that would separate points with equal last coordinates moves to the nearer edge of their group, so a point of a higher slab is always strictly larger on that coordinate than every point of a lower slab. Every rank computes the maxima of its slabs with the sequential `MAXIMA2`. Merging two slabs is then exactly the merge step of `MAXIMA2`: the lower slab's maxima are filtered against the higher slab's on the other `d-1` coordinates with `FILTER`, and the higher slab's maxima all survive. The three programs differ in how the slabs are combined:
 
-- **`MPI_Maxima2Tree` (option A, merge tree).** One slab per rank, combined in $\lceil \log_2 P \rceil$ levels. At level $s$ a rank that is a multiple of $2s$ receives the maxima of the next $s$ slabs from its partner and filters its own against them. Rank 0 ends with the result. Half the active ranks drop out at each level, and the last merge runs on rank 0 alone.
-- **`MPI_Maxima2Slab` (option B, one filter round).** One `MPI_Allgatherv` gives every rank the maxima of all slabs, and every rank filters its own slab maxima against the maxima of all higher slabs, independently of the others. This is correct because a dominating point that is not itself a slab maximum is dominated by a maximum of its slab, which then dominates as well. Since the lowest slab is filtered against everything and the highest against nothing, the input is cut into $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$, which evens out the filtering work. Rank 0 gathers the survivors.
+- **`MPI_DnC_Tree` (method 1, merge tree).** One slab per rank, combined in $\lceil \log_2 P \rceil$ levels. At level $s$ a rank that is a multiple of $2s$ receives the maxima of the next $s$ slabs from its partner and filters its own against them. Rank 0 ends with the result. Half the active ranks drop out at each level, and the last merge runs on rank 0 alone.
+- **`MPI_DnC_AllGather` (method 2, one filter round).** One `MPI_Allgatherv` gives every rank the maxima of all slabs, and every rank filters its own slab maxima against the maxima of all higher slabs, independently of the others. This is correct because a dominating point that is not itself a slab maximum is dominated by a maximum of its slab, which then dominates as well. Since the lowest slab is filtered against everything and the highest against nothing, the input is cut into $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$, which evens out the filtering work. Rank 0 gathers the survivors. Each rank still filters against nearly all slab maxima, so this phase does not shrink with P.
+- **`MPI_DnC_Rotation` (method 3, rotation).** The same $2P$ slabs and the same owners as method 2, but the slab maxima are combined with the rotation of the marry-go-round: rank 0 keeps slab 0 and the others move one place per round, so in $2P-1$ rounds (the first is each rank's own pair) every pair of slabs is held by one rank exactly once. Only the lower slab of a pair is filtered against the higher one; the higher slab cannot be dominated from below and is not checked. Slabs shrink as they travel, and a point may be dropped against a slab that has itself lost points; this is still exact, because a non-maximal slab maximum is dominated by a true maximum in a higher slab, which is never removed and meets its slab in some round. Each rank runs $2P-1$ small filters instead of one large one and holds only two slabs at a time. Rank 0 gathers the survivors.
 
-Both time the run from a barrier after the file has been read to the moment rank 0 holds the result, so the sort is included, as it is in the sequential timing. The phases (sort, scatter, local `MAXIMA2`, filter, exchange, barrier, gather, buffer copies) are those of the rank that finished last and add up to its total. Each program appends to `results/mpi_maxima2_{tree,slab}_benchmark.csv` and `..._timing.csv`. Both take `--verify`, which makes rank 0 compare its result with a sequential computation after the measurement.
+All three time the run from a barrier after the file has been read to the moment rank 0 holds the result, so the sort is included, as it is in the sequential timing. The phases (sort, scatter, local `MAXIMA2`, filter, exchange, barrier, gather, buffer copies) are those of the rank that finished last and add up to its total. Each program appends to `results/mpi_dnc_{tree,allgather,rotation}_benchmark.csv` and `..._timing.csv`; the timing file also records `filter_imbalance`, the slowest rank's filter time over the mean. All take `--verify`, which makes rank 0 compare its result with a sequential computation after the measurement.
 
 ### 7. Validation
 
-Thirty-seven tests run under CTest. Each has a time bound, so a deadlock or a return of quadratic behaviour shows up as one failed test instead of a run that has to be interrupted.
+Forty-five tests run under CTest. Each has a time bound, so a deadlock or a return of quadratic behaviour shows up as one failed test instead of a run that has to be interrupted.
 
 **Algorithms.** `validator` loads 16 hand-built datasets from `validation/test_datasets/` (input points, dimension and expected maxima) and compares `MAXIMA2`'s output with the expected set, independent of ordering. `differential_test` compares `MAXIMA2` against `BruteForceMaxima` over 13 104 generated cases (dimensions 2–8, point counts 2–40, integer and fractional coordinate ranges chosen to produce ties and duplicates) and checks that inconsistent point sets are rejected. `tie_groups` compares the two on tie-heavy inputs up to 200 000 points, one of them 60 % tied on the split coordinate. All use fixed seeds, so a failure is reproducible.
 
@@ -217,7 +219,7 @@ Both drivers cover `Test1` through `Test6` (50 to 100 000 points); `Test7` holds
 
 `tie_benchmark` times both algorithms on inputs with many equal values: a growing share of points tied on the split coordinate, or every coordinate drawn from a few values. Both algorithms see the same seeded input, so their maxima counts are compared row by row.
 
-All five MPI programs time a run end to end, from a barrier after the file has been read to the moment rank 0 holds the result, and split it into phases (sort, scatter, local work, cross-filter or filter, communication, barrier wait, gather and the remaining buffer copies; the brute-force programs do not sort). The split is taken from the rank that finished last, so its parts add up to the total; each program prints it as one summary line. The marry-go-round program also writes `results/mpi_marry_go_round_timing.csv` with that split per run, the busiest rank's communication, the bytes exchanged and a load-imbalance ratio.
+All six MPI programs time a run end to end, from a barrier after the file has been read to the moment rank 0 holds the result, and split it into phases (sort, scatter, local work, cross-filter or filter, communication, barrier wait, gather and the remaining buffer copies; the brute-force programs do not sort). The split is taken from the rank that finished last, so its parts add up to the total; each program prints it as one summary line. The marry-go-round program also writes `results/mpi_marry_go_round_timing.csv` with that split per run, the busiest rank's communication, the bytes exchanged and a load-imbalance ratio.
 
 The figure scripts read the CSVs and never time anything themselves; `python3 plots/make_figures.py` writes all of them:
 
@@ -233,17 +235,17 @@ The figure scripts read the CSVs and never time anything themselves; `python3 pl
 | `ties.png` | Does MAXIMA2 stay fast when many points share a value? |
 | `mpi_scaling.png` | How does the marry-go-round scale, and how many processes does it need to match one core of MAXIMA2? |
 | `mpi_phases.png`, `mpi_worst_case.png` | Where does the MPI wall time go as P grows, on uniform data and on the antichain? |
-| `mpi_maxima2_scaling.png` | How fast are the two distributed MAXIMA2 versions against P, next to the marry-go-round and the sequential MAXIMA2? |
-| `mpi_maxima2_speedup.png` | What speed-up do they reach over the sequential MAXIMA2, the baseline a parallel program has to beat? |
-| `mpi_maxima2_phases.png` | Where does their time go? |
-| `mpi_maxima2_volume.png` | How much does the merge have to handle as P grows? |
-| `mpi_maxima2_worst_case.png` | How do all three parallel programs behave on the antichain? |
-| `comparison_time.png` | How do all five methods compare on the same inputs, sequential and MPI at P = 8? |
+| `mpi_dnc_scaling.png` | How fast are the three distributed MAXIMA2 versions against P, next to the marry-go-round and the sequential MAXIMA2? |
+| `mpi_dnc_speedup.png` | What speed-up do they reach over the sequential MAXIMA2, the baseline a parallel program has to beat? |
+| `mpi_dnc_phases.png` | Where does their time go? |
+| `mpi_dnc_volume.png` | How much does the merge have to handle as P grows, and how evenly is the filter work spread? |
+| `mpi_dnc_worst_case.png` | How do all four parallel programs behave on the antichain? |
+| `comparison_time.png` | How do all six methods compare on the same inputs, sequential and MPI at P = 8? |
 | `comparison_scaling.png` | How does each MPI program's time change with P, next to both sequential programs? |
 | `comparison_phases.png`, `comparison_phases_by_p.png` | What makes each MPI program slow: which phase grows, which does not shrink? |
 | `comparison_work.png` | Why is brute force slow: is its time proportional to N times the number of maxima? |
 
-The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The comparison of all five methods, and the evidence for why each is slow or fast, is in [comparison_report.pdf](comparison_report.pdf) (source: [comparison_report.tex](comparison_report.tex)).
+The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The comparison of all six methods, and the evidence for why each is slow or fast, is in [comparison_report.pdf](comparison_report.pdf) (source: [comparison_report.tex](comparison_report.tex)).
 
 ---
 
@@ -280,8 +282,9 @@ Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (defa
 | `MPI_Ringmethod`       | Ring / round-robin distributed maxima                          |
 | `MPI_FanInOut`         | Fan-out / reduction-tree distributed maxima                    |
 | `MPI_Marrygomethod`    | Marry-go-round distributed maxima                              |
-| `MPI_Maxima2Tree`      | Distributed MAXIMA2, pairwise merge tree (`--verify` checks the result) |
-| `MPI_Maxima2Slab`      | Distributed MAXIMA2, slabs and one filter round (`--verify` checks the result) |
+| `MPI_DnC_Tree`         | Distributed MAXIMA2, method 1: pairwise merge tree (`--verify` checks the result) |
+| `MPI_DnC_AllGather`    | Distributed MAXIMA2, method 2: one all-gather and one filter round (`--verify` checks the result) |
+| `MPI_DnC_Rotation`     | Distributed MAXIMA2, method 3: slabs rotate between ranks (`--verify` checks the result) |
 | `tie_dataset`          | Writes a tie-heavy input as a dataset file                      |
 
 ### Run
@@ -309,17 +312,17 @@ python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_Marrygomethod \
         --dimensions 5 10 --points 10000 100000
 (cd build && ../scripts/mpi_timing_sweep.sh)            # MPI phase breakdown
 (cd build && NP="1 2 3 4 5 6 7 8 9 10" ../scripts/mpi_marry_go.sh)
-(cd build && ../scripts/mpi_maxima2_sweep.sh)           # both distributed MAXIMA2 versions
-for v in tree slab; do                                  # ... and on the antichain
-  b=MPI_Maxima2Tree; [ $v = slab ] && b=MPI_Maxima2Slab
-  python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/$b \
-        --dataset-tool build/antichain_dataset --algorithm mpi_maxima2_$v \
-        --scaling-output plots/data/worst_case_mpi_maxima2_${v}_scaling.csv \
+(cd build && ../scripts/mpi_dnc_sweep.sh)               # the three distributed MAXIMA2 versions
+for v in Tree AllGather Rotation; do                    # ... and on the antichain
+  n=mpi_dnc_$(echo $v | tr '[:upper:]' '[:lower:]')
+  python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_DnC_$v \
+        --dataset-tool build/antichain_dataset --algorithm $n \
+        --scaling-output plots/data/worst_case_${n}_scaling.csv \
         --processes 1 2 4 8 10 --dimensions 5 10 --points 10000 100000
 done
 scripts/dataset_variance.sh build/large_benchmark       # ten freshly generated datasets per size
 scripts/tie_sweep.sh build/tie_benchmark                # tie-heavy inputs
-(cd build && ../scripts/comparison_sweep.sh)            # all five methods, one session (~25 min)
+(cd build && ../scripts/comparison_sweep.sh)            # all six methods, one session
 python3 plots/make_figures.py                           # every figure in plots/figures/
 ```
 
@@ -343,7 +346,7 @@ On macOS with MPICH, the default libfabric provider can hang in `MPI_Finalize` a
 
 ## Experimental Results
 
-Measured on one machine (Apple M4, 4 performance + 6 efficiency cores, Apple clang 21, `-O3 -DNDEBUG`, MPICH 5.0.1). The CSVs are generated rather than committed, because they depend on the machine and compiler; the figures are in [`plots/figures/`](plots/figures) and the comparison of all five methods, with every caveat, is in [comparison_report.pdf](comparison_report.pdf).
+Measured on one machine (Apple M4, 4 performance + 6 efficiency cores, Apple clang 21, `-O3 -DNDEBUG`, MPICH 5.0.1). The CSVs are generated rather than committed, because they depend on the machine and compiler; the figures are in [`plots/figures/`](plots/figures) and the comparison of all six methods, with every caveat, is in [comparison_report.pdf](comparison_report.pdf).
 
 ### Sequential
 
@@ -367,32 +370,35 @@ Median of ten repetitions, in milliseconds:
 ### Parallel
 
 - **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`mpi_scaling.png`, `mpi_phases.png`).
-- **Distributed `MAXIMA2` (tree and slab).** Both are faster than the sequential algorithm from two processes on, for 10⁵ points and more. Best speed-up over the sequential `MAXIMA2`, measured in the same session:
+- **Distributed `MAXIMA2` (DnC tree, all-gather, rotation).** All three are faster than the sequential algorithm from two processes on, for 10⁵ points and more. Best speed-up over the sequential `MAXIMA2`, measured in the same session:
 
-| Input | Sequential | Tree (A) | Slab (B) |
-|---|--:|--:|--:|
-| 5D, 10⁶ | 471 ms | 1.8× at P = 6 | 1.8× at P = 6 |
-| 10D, 10⁵ | 525 ms | 2.5× at P = 8 | 2.9× at P = 8 |
-| 10D, 10⁶ | 7 428 ms | 3.1× at P = 7 | 3.1× at P = 6 |
+| Input | Sequential | Tree (1) | All-gather (2) | Rotation (3) |
+|---|--:|--:|--:|--:|
+| 5D, 10⁶ | 470 ms | 1.8× at P = 7 | 1.7× at P = 7 | 1.7× at P = 7 |
+| 10D, 10⁵ | 523 ms | 2.5× at P = 8 | 2.9× at P = 6 | 3.0× at P = 10 |
+| 10D, 10⁶ | 7 386 ms | 3.1× at P = 7 | 3.1× at P = 7 | 3.4× at P = 10 |
 
   What limits them:
   - the sort on rank 0, which caps the 5D speed-up at about five;
-  - merge work, which grows with the number of slabs;
+  - in the tree and the all-gather version, merge work that grows with the number of slabs;
+  - in the rotation, whose filter shrinks as P grows (0.63 s at two processes, 0.44 s at ten, 10D, 10⁶), the $2P-2$ exchanges, which include waiting for the neighbours' filter and grow to 0.79 s at ten;
   - in all likelihood, the mix of fast and slow cores beyond six ranks.
 
-  On the antichain at eight processes, B is 3.4× faster than the sequential `MAXIMA2` in 10D at 10⁵ points, and 19× faster than the marry-go-round (`mpi_maxima2_*.png`).
+  On the antichain at eight processes, the all-gather version is 3.4× faster than the sequential `MAXIMA2` in 10D at 10⁵ points and 19× faster than the marry-go-round; the rotation is 3.0× and the tree 2.0× faster than the sequential `MAXIMA2` there (`mpi_dnc_*.png`).
 
-### All five methods on the same inputs
+### All six methods on the same inputs
 
 One session, median wall time; the MPI programs at P = 8 (`comparison_time.png`):
 
-| Input | brute force | MAXIMA2 | marry-go-round | tree (A) | slabs (B) |
-|---|--:|--:|--:|--:|--:|
-| 5D, 10⁶ | 12.6 s | 456 ms | 1 449 ms | 268 ms | 281 ms |
-| 10D, 10⁵ | 14.6 s | 535 ms | 1 187 ms | 208 ms | 183 ms |
-| 10D, 10⁶ | 595 s | 7.49 s | 53.2 s | 2.27 s | 2.37 s |
+| Input | brute force | MAXIMA2 | marry-go-round | tree (1) | all-gather (2) | rotation (3) |
+|---|--:|--:|--:|--:|--:|--:|
+| 5D, 10⁶ | 13.2 s | 473 ms | 1 532 ms | 267 ms | 276 ms | 276 ms |
+| 10D, 10⁵ | 14.8 s | 526 ms | 1 221 ms | 206 ms | 184 ms | 178 ms |
+| 10D, 10⁶ | 875 s* | 7.42 s | 52.4 s | 2.29 s | 2.39 s | 2.28 s |
 
-Brute force costs about 5.8 ns per pair of a point and a maximum, so it suffers wherever many points are maximal. The marry-go-round is still brute force on each share, and its cross-filter does not shrink with P. The distributed `MAXIMA2` is limited by the sort and buffer copies on rank 0 in 5D, and by merge work that grows with the number of slabs in 10D (`comparison_phases_by_p.png`, [comparison_report.pdf](comparison_report.pdf)).
+\* One run, 47 % slower than the 595 s of the previous session on the same input.
+
+Brute force costs 5.5 to 8.8 ns per pair of a point and a maximum, so it suffers wherever many points are maximal. The marry-go-round is still brute force on each share, and its cross-filter does not shrink with P. The distributed `MAXIMA2` is limited by the sort and buffer copies on rank 0 in 5D. In 10D the tree and the all-gather are limited by merge work that grows with the number of slabs; the rotation's merge shrinks instead, and it is the fastest on 10⁶ points in 10D (2.16 s at P = 10, against 2.29 s and 2.38 s for the others at their best) (`comparison_phases_by_p.png`, [comparison_report.pdf](comparison_report.pdf)).
 
 The October cluster results were made with the previous code and are kept in `results/archive_old_code/`. New cluster runs are prepared as job scripts; see [CLUSTER.md](CLUSTER.md).
 
@@ -400,13 +406,13 @@ The October cluster results were made with the previous code and are kept in `re
 
 ## Roadmap
 
-The sequential algorithm reaches its bound; three distributed brute-force programs and two distributed versions of `MAXIMA2` are in place. Open work:
+The sequential algorithm reaches its bound; three distributed brute-force programs and three distributed versions of `MAXIMA2` are in place. Open work:
 
 - **The sort on rank 0** of the distributed `MAXIMA2` is its largest sequential part; a parallel sample sort would remove it.
-- **The volume of the slab version.** Every rank receives every slab maximum; a rank needs only those of the slabs above its own.
+- **The exchanges of the rotation version.** Its filter shrinks with P, but each of its $2P-2$ exchanges waits for the neighbours' filter. Starting the next transfer while the current filter runs (non-blocking send and receive) would hide part of that wait. The all-gather version still sends every slab maximum to every rank.
 - **Shared-memory parallelism** (OpenMP tasks for the two recursive calls of `MAXIMA2` and the independent sub-problems of `FILTER`) as a second level beside MPI.
 - **The cluster.** The archived cluster run (`results/archive_old_code/`) was made with the previous code. The job scripts in `jobs/` measure all programs again on one node, and compare one node with up to eight nodes at up to 128 processes ([CLUSTER.md](CLUSTER.md)).
-- **Central hypothesis**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale, so that algorithmic efficiency compounds with parallelism rather than being made irrelevant by it. On one machine with up to ten processes it holds: both distributed `MAXIMA2` versions are 1.5–20× faster than the marry-go-round ([comparison_report.pdf](comparison_report.pdf)). The cluster runs test it at up to 128 processes.
+- **Central hypothesis**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale, so that algorithmic efficiency compounds with parallelism rather than being made irrelevant by it. On one machine with up to ten processes it holds: all three distributed `MAXIMA2` versions are 1.5–23× faster than the marry-go-round ([comparison_report.pdf](comparison_report.pdf)). The cluster runs test it at up to 128 processes.
 
 ---
 

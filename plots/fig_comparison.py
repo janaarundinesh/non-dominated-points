@@ -1,7 +1,7 @@
-"""All five methods on identical inputs, from scripts/comparison_sweep.sh.
+"""All six methods on identical inputs, from scripts/comparison_sweep.sh.
 
 comparison_time.png      wall time against N for sequential brute force,
-                         sequential MAXIMA2 and the three MPI programs at P = 8.
+                         sequential MAXIMA2 and the four MPI programs at P = 8.
 comparison_scaling.png   wall time against P for the MPI programs, with both
                          sequential times as horizontal lines.
 comparison_phases.png    where the wall time of each MPI program goes at P = 8,
@@ -40,17 +40,19 @@ METHODS = {
     "brute_force": ("sequential brute force", CATEGORICAL[1], (0, (5, 3)), "s"),
     "maxima2": ("sequential MAXIMA2", CATEGORICAL[0], (0, (5, 3)), "o"),
     "marry": ("marry-go-round (MPI brute force)", CATEGORICAL[2], "-", "^"),
-    "tree": ("MAXIMA2 merge tree (A)", CATEGORICAL[3], "-", "D"),
-    "slab": ("MAXIMA2 slabs (B)", CATEGORICAL[4], "-", "v"),
+    "tree": ("DnC tree (1)", CATEGORICAL[3], "-", "D"),
+    "allgather": ("DnC all-gather (2)", CATEGORICAL[4], "-", "v"),
+    "rotation": ("DnC rotation (3)", CATEGORICAL[6], "-", "P"),
 }
 PARALLEL = {
     "marry": ("mpi_marry_go_round_timing.csv", [key for key, _ in PHASES]),
-    "tree": ("mpi_maxima2_tree_timing.csv", [key for key, _ in DC_PHASES]),
-    "slab": ("mpi_maxima2_slab_timing.csv", [key for key, _ in DC_PHASES]),
+    "tree": ("mpi_dnc_tree_timing.csv", [key for key, _ in DC_PHASES]),
+    "allgather": ("mpi_dnc_allgather_timing.csv", [key for key, _ in DC_PHASES]),
+    "rotation": ("mpi_dnc_rotation_timing.csv", [key for key, _ in DC_PHASES]),
 }
 
 # One set of phase names for both kinds of program: the local step is brute
-# force in the marry-go-round and MAXIMA2 in the other two, the combining step
+# force in the marry-go-round and MAXIMA2 in the other three, the combining step
 # is the cross-filter or FILTER.
 PHASE_GROUPS = [
     ("sort", "sort on rank 0", ["sort"]),
@@ -245,7 +247,7 @@ def phases_at_p(sequential, parallel):
                 axis.text(position, 102, f"{r.total:,.0f} ms" if r.total >= 10 else f"{r.total:.1f} ms", ha="center", va="bottom", fontsize=7)
 
             axis.set_xticks(range(len(methods)))
-            axis.set_xticklabels(["marry-go-\nround", "tree (A)", "slabs (B)"], fontsize=7.5)
+            axis.set_xticklabels(["marry-go-\nround", "tree (1)", "all-\ngather (2)", "rotation\n(3)"], fontsize=7)
             axis.set_xlim(-0.6, len(methods) - 0.4)
             axis.set_ylim(0, 112)
             axis.set_yticks([0, 25, 50, 75, 100])
@@ -273,9 +275,9 @@ def phases_against_p(parallel):
     panels = []
 
     for d in sorted({int(d) for d in parallel["tree"].dimensions}):
-        panels.append([("marry", d, 100000), ("tree", d, 1000000), ("slab", d, 1000000)])
+        panels.append([("marry", d, 100000), ("tree", d, 1000000), ("allgather", d, 1000000), ("rotation", d, 1000000)])
 
-    figure, axes = plt.subplots(len(panels), 3, figsize=(11.5, 3.5 * len(panels)), squeeze=False)
+    figure, axes = plt.subplots(len(panels), 4, figsize=(15, 3.5 * len(panels)), squeeze=False)
 
     for row, panel_row in enumerate(panels):
         for column, (method, d, n) in enumerate(panel_row):
@@ -318,14 +320,14 @@ def brute_force_work(sequential):
         color = CATEGORICAL[0] if d == data.dimensions.min() else CATEGORICAL[1]
         axis.plot(rows.pairs, rows.median_ms, ls="none", marker="o", markersize=7, color=color, label=f"{d}D")
 
-        right = d == data.dimensions.min()
+        left = d == data.dimensions.min()
 
         for _, r in rows.iterrows():
             axis.annotate(
                 f"{d}D, N = {format_count(r.num_points)}",
                 (r.pairs, r.median_ms),
-                xytext=(8, -10) if right else (-8, 6),
-                ha="left" if right else "right",
+                xytext=(-8, 6) if left else (8, -10),
+                ha="right" if left else "left",
                 textcoords="offset points",
                 fontsize=7,
                 color=TEXT_SECONDARY,

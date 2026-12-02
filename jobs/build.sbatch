@@ -26,7 +26,7 @@ cmake --build build --parallel "${SLURM_NTASKS:-4}"
 
 for binary in Maxima_method brute_force large_benchmark worst_case_benchmark \
     antichain_dataset MPI_Ringmethod MPI_FanInOut MPI_Marrygomethod \
-    MPI_Maxima2Tree MPI_Maxima2Slab; do
+    MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation; do
     if [ ! -x "build/$binary" ]; then
         echo "build/$binary was not built; is MPI found by CMake? See the configure output above."
         exit 1

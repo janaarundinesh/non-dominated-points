@@ -20,13 +20,14 @@
 // against nothing. To even that out, rank r owns two slabs, r and 2P-1-r: one
 // low slab with much above it and one high slab with little above it.
 //
-// Usage: MPI_Maxima2Slab <dataset_file> [--verify]
+// Usage: MPI_DnC_AllGather <dataset_file> [--verify]
 //
 // The measured region starts at a barrier once rank 0 has read the file and
 // ends when rank 0 holds the result; it includes the sort. A barrier before
 // the exchange separates waiting for the slowest local computation from the
-// transfer itself. Results go to ../results/mpi_maxima2_slab_benchmark.csv and
-// ../results/mpi_maxima2_slab_timing.csv. With --verify, rank 0 compares the
+// transfer itself. Results go to
+// ../results/mpi_dnc_allgather_benchmark.csv and
+// ../results/mpi_dnc_allgather_timing.csv. With --verify, rank 0 compares the
 // result with a sequential computation after the measurement.
 
 #include <cstdint>
@@ -36,7 +37,7 @@
 
 #include <mpi.h>
 
-#include "mpi_maxima2_common.hpp"
+#include "MPI_DnC_Common.hpp"
 #include "sorting.hpp"
 
 namespace {
@@ -319,6 +320,7 @@ int main(int argc, char** argv)
 
     const PhaseTimes critical = CriticalRankTimes(times, rank, world);
     const double imbalance = ImbalanceRatio(times.local, world);
+    const double filter_imbalance = ImbalanceRatio(times.cross, world);
     const RunVolume total_volume = SumOverRanks(volume);
 
     int exit_code = 0;
@@ -326,8 +328,9 @@ int main(int argc, char** argv)
     if (rank == 0)
     {
         exit_code = ReportRun(
-            "mpi_maxima2_slab", options, input, result, dimensions_value,
-            num_points, world, critical, imbalance, total_volume);
+            "mpi_dnc_allgather", options, input, result, dimensions_value,
+            num_points, world, critical, imbalance, filter_imbalance,
+            total_volume);
     }
 
     MPI_Finalize();

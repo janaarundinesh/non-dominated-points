@@ -10,7 +10,7 @@
 #
 # Pass the names of the jobs to submit to run only some of them, for example
 #
-#   jobs/submit_all.sh mpi_maxima2 mpi_multi_node
+#   jobs/submit_all.sh mpi_dnc mpi_multi_node
 #
 # Settings such as NDP_MODULES are taken from the environment of this shell.
 
@@ -21,7 +21,7 @@ if [ ! -f CMakeLists.txt ] || [ ! -f jobs/build.sbatch ]; then
     exit 1
 fi
 
-JOBS=${*:-"serial mpi_brute_force mpi_maxima2 worst_case_mpi mpi_multi_node"}
+JOBS=${*:-"serial mpi_brute_force mpi_dnc worst_case_mpi mpi_multi_node"}
 
 for name in $JOBS; do
     if [ ! -f "jobs/$name.sbatch" ]; then

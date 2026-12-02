@@ -36,7 +36,7 @@ REPS=${REPS:-3}
 DIMS=${DIMS:-"5 10"}
 TESTS=${TESTS:-"5 6 7"}
 BRUTE_FORCE_TESTS=${BRUTE_FORCE_TESTS:-"5 6"}
-PROGRAMS=${PROGRAMS:-"MPI_Maxima2Tree MPI_Maxima2Slab MPI_Marrygomethod"}
+PROGRAMS=${PROGRAMS:-"MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation MPI_Marrygomethod"}
 PACKED_FLAGS=${PACKED_FLAGS-"--map-by core --bind-to core"}
 SPREAD_FLAGS=${SPREAD_FLAGS-"--map-by node --bind-to core"}
 VERIFY=${VERIFY:-1}
@@ -109,7 +109,7 @@ done
 if [ "$VERIFY" = 1 ]; then
     for program in $PROGRAMS; do
         case "$program" in
-            MPI_Maxima2Tree|MPI_Maxima2Slab) ;;
+            MPI_DnC_Tree|MPI_DnC_AllGather|MPI_DnC_Rotation) ;;
             *) continue ;;
         esac
 

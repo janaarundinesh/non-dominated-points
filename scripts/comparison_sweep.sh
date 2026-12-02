@@ -1,9 +1,9 @@
 #!/bin/bash
-# All five methods on the same inputs in one session, for
+# All six methods on the same inputs in one session, for
 # plots/fig_comparison.py and comparison_report.tex:
 #
 #   sequential brute force, sequential MAXIMA2,
-#   MPI_Marrygomethod, MPI_Maxima2Tree, MPI_Maxima2Slab.
+#   MPI_Marrygomethod, MPI_DnC_Tree, MPI_DnC_AllGather, MPI_DnC_Rotation.
 #
 # Run from a build directory whose parent is the repository:
 #
@@ -13,8 +13,9 @@
 #
 #   sequential.csv                  both sequential algorithms
 #   mpi_marry_go_round_timing.csv   one row per run, with the phase split
-#   mpi_maxima2_tree_timing.csv
-#   mpi_maxima2_slab_timing.csv
+#   mpi_dnc_tree_timing.csv
+#   mpi_dnc_allgather_timing.csv
+#   mpi_dnc_rotation_timing.csv
 #
 # The quadratic methods take minutes on a million points in 10D, so on the
 # largest dataset (LARGE_TEST) sequential brute force runs LARGE_REPS times and
@@ -30,7 +31,7 @@ LARGE_TEST=${LARGE_TEST:-7}
 LARGE_REPS=${LARGE_REPS:-1}
 LARGE_BRUTE_FORCE_NP=${LARGE_BRUTE_FORCE_NP:-"8 10"}
 
-for program in sequential_benchmark MPI_Marrygomethod MPI_Maxima2Tree MPI_Maxima2Slab; do
+for program in sequential_benchmark MPI_Marrygomethod MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation; do
     if [ ! -x "./$program" ]; then
         echo "$program not found in $(pwd). Build the project with CMake first."
         exit 1
@@ -64,7 +65,7 @@ for d in $DIMS; do
         "$BIN/sequential_benchmark" "$OUT/sequential.csv" "$file" brute_force "$brute_force_reps"
 
         for np in $NP; do
-            for program in MPI_Maxima2Tree MPI_Maxima2Slab; do
+            for program in MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation; do
                 for rep in $(seq 1 "$REPS"); do
                     (cd "$campaign/run" && mpirun -np "$np" "$BIN/$program" "$file" > /dev/null)
                 done
@@ -81,6 +82,6 @@ for d in $DIMS; do
     done
 done
 
-for name in mpi_marry_go_round mpi_maxima2_tree mpi_maxima2_slab; do
+for name in mpi_marry_go_round mpi_dnc_tree mpi_dnc_allgather mpi_dnc_rotation; do
     cp "$campaign/results/${name}_timing.csv" "$OUT/${name}_timing.csv"
 done
