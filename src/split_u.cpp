@@ -1,29 +1,46 @@
 #include "split_u.hpp"
 
-std::pair<
-    std::vector<Item>,
-    std::vector<Item>
->
-SplitU(
-    const std::vector<Item>& U,
-    double threshold,
-    size_t d
-)
-{
-    std::vector<Item> U1;
-    std::vector<Item> U2;
+#include <utility>
+#include <vector>
 
-    for(const auto& p : U)
+size_t SplitU(
+    Item* points,
+    size_t count,
+    double threshold,
+    size_t d,
+    Item* scratch)
+{
+    size_t lower = 0;
+    size_t upper = 0;
+
+    for (size_t i = 0; i < count; ++i)
     {
-        if(p.coords[d-1] <= threshold)
+        if (points[i].coords[d - 1] <= threshold)
         {
-            U1.push_back(p);
+            if (lower != i)
+            {
+                points[lower] = std::move(points[i]);
+            }
+
+            ++lower;
         }
         else
         {
-            U2.push_back(p);
+            scratch[upper++] = std::move(points[i]);
         }
     }
 
-    return {U1,U2};
+    for (size_t i = 0; i < upper; ++i)
+    {
+        points[lower + i] = std::move(scratch[i]);
+    }
+
+    return lower;
+}
+
+size_t SplitU(Item* points, size_t count, double threshold, size_t d)
+{
+    std::vector<Item> scratch(count);
+
+    return SplitU(points, count, threshold, d, scratch.data());
 }

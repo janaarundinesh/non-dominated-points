@@ -1,0 +1,521 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{caption}
+
+% ---------------------------------------------------------------
+% Code listing style for the \lstinputlisting{...} source listings
+% ---------------------------------------------------------------
+\lstdefinestyle{cppstyle}{
+    language=C++,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue!70!black}\bfseries,
+    commentstyle=\color{gray},
+    stringstyle=\color{orange!70!black},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    stepnumber=1,
+    breaklines=true,
+    frame=single,
+    showstringspaces=false,
+    tabsize=4
+}
+\lstset{style=cppstyle}
+\setlength{\emergencystretch}{3em}
+
+\title{Non-Dominated Points (Maxima of a Point Set)\\
+\large Progress Report}
+\author{Arun Dinesh Jana \\ Matrikel-Nr.: 2227229 \\ Bergische Universit\"at Wuppertal}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report documents the progress made so far on the implementation and
+experimental study of the \emph{maxima-of-a-point-set} problem (also known
+as computing the \emph{non-dominated} or \emph{Pareto-optimal} points of a
+set). A C++17 divide-and-conquer implementation of the \textsc{Maxima2}
+algorithm and its \textsc{Filter}/\textsc{Filter2} merge subroutine has
+been completed, following the classical treatment of the maxima problem by
+Preparata and Shamos. The implementation has been validated against
+hand-constructed test datasets and benchmarked empirically across varying
+input sizes. This document summarizes the problem definition, algorithmic
+approach, implementation structure, validation methodology, and the
+benchmarking results obtained to date, and outlines the parallelization
+work (MPI, CUDA) planned as the next stage of the project.
+\end{abstract}
+
+\tableofcontents
+
+% =================================================================
+\section{Problem Statement}
+% =================================================================
+
+Given a set $S$ of $N$ points in $E^d$ (i.e., $d$-dimensional Euclidean
+space with real coordinates), a point $p$ \emph{dominates} a point $q$
+if $p$ is greater than or equal to $q$ in every coordinate, with strict
+inequality in at least one coordinate:
+\begin{equation}
+p \succ q \iff \big(\forall i \in \{1,\dots,d\}: p_i \geq q_i\big)
+\ \wedge\ \big(\exists i \in \{1,\dots,d\}: p_i > q_i\big).
+\end{equation}
+A point is a \emph{maximum} (equivalently, \emph{non-dominated} or
+\emph{Pareto-optimal}) point of $S$ if no other point in $S$ dominates it.
+The \emph{maxima problem} asks for the set of all such points. This is a
+classical problem in computational geometry with applications in
+multi-objective optimization, database skyline queries, and decision
+theory.
+
+% =================================================================
+\section{Algorithmic Approach}
+% =================================================================
+
+The project implements the divide-and-conquer \textsc{Maxima2} algorithm
+together with its recursive \textsc{Filter} merge step, as described in
+Preparata and Shamos, \emph{Computational Geometry: An Introduction}.
+
+\subsection{Dominance Relation}
+
+The dominance predicate defined above is implemented directly as a
+coordinate-wise comparison over the first $d$ coordinates of two points.
+The merge step also needs the weak form, in which ties on every compared
+coordinate count as dominance. Both predicates are inline functions in a
+header, because they sit in the innermost loops of every algorithm.
+
+\lstinputlisting[caption={Dominance predicates}, label=lst:dominance]{include/dominance.hpp}
+
+\subsection{\textsc{Maxima2}: Divide-and-Conquer Maxima}
+
+The algorithm proceeds as follows:
+\begin{enumerate}
+    \item Sort the point set once by its last coordinate.
+    \item Split the sorted range at the median. All points tied on the
+    last coordinate must fall on the same side, otherwise the merge could
+    discard a point that nothing dominates. When the median falls inside a
+    group of tied points, the split moves to whichever edge of that group
+    is nearer to the median.
+    \item Recursively compute the maxima of the ``lower'' half $S_1$ and
+    the ``upper'' half $S_2$, obtaining $M_1$ and $M_2$ respectively.
+    \item \textbf{Merge}: every point of $M_2$ is automatically a maximum
+    of $S$. A point of $M_1$ survives only if it is not dominated, on the
+    remaining $d-1$ coordinates, by any point of $M_2$ --- this check is
+    delegated to \textsc{Filter}. The survivors and $M_2$ are then merged
+    so that the result is ordered by the second coordinate, which is the
+    order \textsc{Filter} expects from its inputs.
+    \item If a whole range is tied on the last coordinate, that coordinate
+    cannot decide dominance between its points, and the range is solved
+    as the same problem on the remaining $d-1$ coordinates. This keeps the
+    divide-and-conquer bound for inputs with many ties, where an earlier
+    version fell back to a quadratic pairwise comparison.
+    \item Ranges of at most 32 points are solved by direct pairwise
+    comparison and then sorted by the second coordinate. This cut-off is a
+    constant, so it changes the running time by a constant factor only.
+\end{enumerate}
+
+\lstinputlisting[caption={\textsc{Maxima2} divide-and-conquer driver}, label=lst:maxima2]{src/maxima2.cpp}
+
+\subsection{\textsc{Filter} and \textsc{Filter2}: The Merge Step}
+
+\textsc{Filter}$(U, V, d)$ computes the subset of $U$ that is not
+dominated by any point of $V$, considering only the first $d$
+coordinates. Because the coordinate that has been dropped from the
+comparison already dominates strictly, a point of $V$ that merely ties
+on the remaining coordinates still dominates: \textsc{Filter} uses weak
+dominance there. The general recursive case works by:
+\begin{itemize}
+    \item Equipartitioning $V$ on coordinate $d$ into $V_1$ (lower half)
+    and $V_2$ (upper half), via \textsc{PartitionV}. The median is found
+    by selection, not by sorting, and the partition is stable, so both
+    halves keep their order by the second coordinate.
+    \item Deriving a splitting threshold from the maximum $d$-th
+    coordinate in $V_1$, via \textsc{ThresholdFromV1}.
+    \item Splitting $U$ at that threshold into $U_1$ and $U_2$, via
+    \textsc{SplitU}, which is stable as well.
+    \item Recursing on three sub-problems --- $(U_2, V_2, d)$,
+    $(U_1, V_1, d)$, and $(U_1, V_2, d-1)$ --- and recombining the
+    results. The third sub-problem is applied to the survivors of the
+    second, which computes the same intersection without materialising
+    two intermediate sets.
+    \item Merging the two runs of survivors, and the two halves of $V$,
+    back into order by the second coordinate in linear time.
+\end{itemize}
+The recursion bottoms out at $d = 1$ (a simple coordinate threshold
+test) and at $d = 2$, where \textsc{Filter2} performs a linear-time
+plane sweep over the remaining two coordinates. The sweep is linear only
+because both inputs already arrive sorted by the second coordinate: the
+whole recursion keeps that order instead of sorting inside the sweep.
+With linear partitions, linear merges and a linear base case, a call on
+$n$ points costs $O(n \log^{d-2} n)$ for $d \ge 2$, and \textsc{Maxima2}
+therefore costs $O(N \log^{d-2} N)$ for $d \ge 3$, which is the bound given
+by Preparata and Shamos. Small sub-problems ($|U|\cdot|V| \le 1024$) are
+handled by direct comparison, again a constant-factor change only. An
+earlier version sorted inside \textsc{PartitionV} and inside
+\textsc{Filter2}, which added a logarithmic factor and made the
+implementation $O(N \log^{d-1} N)$.
+
+\lstinputlisting[caption={\textsc{Filter} and \textsc{Filter2}}, label=lst:filter]{src/filter.cpp}
+
+\lstinputlisting[caption={Equipartition of $V$}, label=lst:partition]{src/partition.cpp}
+
+\lstinputlisting[caption={Threshold extraction from $V_1$}, label=lst:threshold]{src/threshold.cpp}
+
+\lstinputlisting[caption={Threshold-based split of $U$}, label=lst:splitu]{src/split_u.cpp}
+
+
+\lstinputlisting[caption={Coordinate-based sorting helpers}, label=lst:sorting]{src/sorting.cpp}
+
+% =================================================================
+\section{Implementation}
+% =================================================================
+
+The implementation is written in C++17 and organized as a small modular
+library plus the benchmark and test programs built with CMake. Both
+\textsc{Maxima2} and \textsc{Filter} work on disjoint ranges of one
+contiguous buffer: each recursive step partitions its range and compacts
+its result to the front, so no level of the recursion allocates a subset.
+The stable partitions and the merges need temporary space; one workspace
+of $N$ points and $2N$ keys is allocated at the top and shared by the
+whole recursion, so the extra memory is linear in $N$.
+
+\subsection{Data Structures}
+
+Points are represented by a simple aggregate:
+\lstinputlisting[caption={Point representation}, label=lst:item]{include/item.hpp}
+
+\subsection{Repository Structure}
+
+\begin{verbatim}
+non-dominated-points/
+|-- src/
+|   |-- main.cpp                 (MAXIMA2 benchmark driver)
+|   |-- main_bruteforce.cpp      (brute-force benchmark driver)
+|   |-- benchmark_runner.cpp     (shared loading and timing)
+|   |-- benchmark.cpp            (CSV output)
+|   |-- point_set.cpp            (dimension validation)
+|   |-- dataset.cpp              (dataset file loader)
+|   |-- antichain.cpp            (worst-case input generator)
+|   |-- tie_inputs.cpp           (tie-heavy input generator)
+|   |-- sorting.cpp
+|   |-- maxima2.cpp
+|   |-- brute_force_maxima.cpp
+|   |-- filter.cpp
+|   |-- partition.cpp
+|   |-- split_u.cpp
+|   |-- threshold.cpp
+|   `-- print.cpp
+|-- include/                     (headers; dominance.hpp holds the
+|                                 inline dominance predicates)
+|-- mpi_src/                     (ring, fan-in/fan-out, marry-go-round,
+|                                 distributed MAXIMA2: merge tree and
+|                                 slab filter)
+|-- tools/                       (large-input, worst-case and tie
+|                                 benchmarks, input generators)
+|-- DataSets/                    (benchmark inputs, 5D-10D)
+|-- scripts/                     (dataset generator and sweep scripts)
+|-- jobs/                        (SLURM job scripts for the cluster;
+|                                 CLUSTER.md explains their use)
+|-- validation/
+|   |-- validator.cpp
+|   |-- validation_main.cpp
+|   |-- differential_test.cpp
+|   |-- edge_case_test.cpp
+|   |-- partition_filter_test.cpp
+|   |-- tie_test.cpp
+|   |-- (dominance, dataset, antichain and CSV unit tests)
+|   `-- test_datasets/           (Test1.txt .. Test16.txt)
+|-- plots/
+|   |-- make_figures.py          (regenerates every figure)
+|   |-- common.py                (loaders, colours, expected maxima)
+|   |-- fig_serial.py, fig_complexity.py, fig_output.py,
+|   |   fig_memory.py, fig_worst_case.py, fig_ties.py,
+|   |   fig_mpi.py, fig_mpi_maxima2.py
+|   |-- data/                    (measurement CSVs read by the figures)
+|   `-- figures/
+|-- results/                     (generated benchmark CSVs)
+`-- CMakeLists.txt
+\end{verbatim}
+
+\subsection{Random Data Generation}
+
+Benchmark inputs are generated by drawing $n$ points with $D$
+coordinates, each independently uniform on $[0,1]$ and rounded to six
+decimals for storage, by a short Python script.
+
+\lstinputlisting[language=Python,caption={Random point generation}, label=lst:gendata]{scripts/create_testcases.py}
+
+\subsection{Build System}
+
+The project is built with CMake and produces the MAXIMA2 and brute-force
+benchmark drivers (\texttt{Maxima\_method}, \texttt{brute\_force}), the
+large-input, worst-case and tie benchmark programs with their input
+generators, nine test programs, and --- when an MPI installation is
+available --- five MPI programs: the three distributed brute-force
+programs (\texttt{MPI\_Ringmethod}, \texttt{MPI\_FanInOut},
+\texttt{MPI\_Marrygomethod}) and the two distributed versions of
+\textsc{Maxima2} (\texttt{MPI\_Maxima2Tree}, \texttt{MPI\_Maxima2Slab}).
+All tests are registered with CTest.
+
+\lstinputlisting[language={},caption={CMakeLists.txt}, label=lst:cmake]{CMakeLists.txt}
+
+% =================================================================
+\section{Validation}
+% =================================================================
+
+Correctness of \textsc{Maxima2} is checked against 16 hand-constructed
+test datasets stored in \texttt{validation/test\_datasets/}. Each dataset
+file specifies the dimension, the input point set, and the expected set
+of maxima, e.g.:
+
+\begin{verbatim}
+# Dimension
+2
+
+# Number of Input Points
+1
+
+# Input Points
+5 5
+
+# Number of Expected Maxima
+1
+
+# Expected Maxima
+5 5
+\end{verbatim}
+
+The dataset loader parses this format and returns the input points
+alongside the expected output for comparison.
+
+\lstinputlisting[caption={Test dataset loader}, label=lst:validator]{validation/validator.cpp}
+
+\lstinputlisting[caption={Header for validation types}, label=lst:validatorhpp]{include/validator.hpp}
+
+The validation driver runs \textsc{Maxima2} on all 16 test cases and
+reports a pass/fail summary, printing the expected and computed maxima
+side by side whenever a mismatch occurs. Expected maxima are compared as
+an unordered set, since the order in which maxima are listed carries no
+meaning.
+
+\lstinputlisting[caption={Validation driver}, label=lst:validationmain]{validation/validation_main.cpp}
+
+\noindent In addition to these hand-built cases, \texttt{differential\_test}
+compares \textsc{Maxima2} against the brute-force reference over 13\,104
+generated cases (dimensions 2--8, point counts 2--40, integer and
+fractional coordinate ranges chosen to produce ties and duplicate
+points) with a fixed seed, so that a failure is reproducible. It also
+checks that inconsistent point sets are rejected instead of being read
+out of bounds.
+
+\noindent Further programs test the pieces of the algorithm on their own
+and the inputs that are hardest to get right:
+\begin{itemize}
+    \item \texttt{partition\_filter\_test} checks \textsc{PartitionV},
+    \textsc{SplitU} and the merge helper, including that the partitions
+    are stable and that \textsc{Filter} returns its ranges ordered by the
+    second coordinate, and compares \textsc{Filter} with a direct
+    computation for $d = 3$ to $6$;
+    \item \texttt{edge\_case\_test} covers duplicates, tie groups that
+    straddle the median and points tied on several coordinates;
+    \item \texttt{tie\_test} compares \textsc{Maxima2} with brute force on
+    inputs where most points share a value, up to 200\,000 points, which
+    also guards against a return of the quadratic behaviour;
+    \item further programs test the dominance predicates, the dataset
+    loader, the benchmark CSV output and the antichain generator.
+\end{itemize}
+Because the size cut-offs mean that small inputs never reach the deep
+recursion, the four algorithm tests are built a second time with both
+cut-offs disabled, so that every base case of \textsc{Filter} and every
+tie path of \textsc{Maxima2} is exercised on small inputs as well. When
+MPI is available, each MPI program is also run under CTest with several
+process counts. The two distributed versions of \textsc{Maxima2} are run
+with \texttt{--verify}, which makes rank 0 compare the complete result
+with a sequential computation, on a small fixture and on two tie-heavy
+inputs of 3\,000 points at three and eight processes. In total CTest runs
+37 tests.
+
+\noindent At the current stage, all 37 tests pass in the release build,
+and the tests that do not need MPI also pass in a build with the address
+and undefined-behaviour sanitizers.
+
+% =================================================================
+\section{Benchmarking}
+% =================================================================
+
+\subsection{Methodology}
+
+The benchmark drivers load the datasets in \texttt{DataSets/} and measure
+the wall-clock execution time of \textsc{Maxima2} and of the brute-force
+baseline with \texttt{std::chrono::steady\_clock}, taking the median of 10
+repetitions per configuration. Both drivers cover the same inputs,
+\texttt{Test1} through \texttt{Test6} (50 to 100\,000 points); each
+configuration occupies exactly one row, so re-running a dimension replaces
+its measurements rather than duplicating them. Results are written to
+\texttt{results/maxima\_benchmark.csv} and
+\texttt{results/brute\_force\_benchmark.csv}. Every figure is drawn by
+one script per question in \texttt{plots/} (using pandas and
+matplotlib); \texttt{plots/make\_figures.py} regenerates all of them
+into \texttt{plots/figures/}.
+
+\lstinputlisting[caption={Benchmark driver}, label=lst:main]{src/main.cpp}
+
+\lstinputlisting[language=Python,caption={Plotting script for the sequential results}, label=lst:plot]{plots/fig_serial.py}
+
+\subsection{Results So Far}
+
+All numbers below were measured on one machine (Apple M4 with four
+performance and six efficiency cores, Apple clang 21, \texttt{-O3},
+MPICH 5.0.1). The full discussion, with every caveat, is in the separate
+benchmark notes (\texttt{review\_report.pdf}).
+
+\paragraph{Sequential algorithm.} Table~\ref{tab:benchmark} compares
+\textsc{Maxima2} with the brute-force baseline. The advantage grows with
+the input and with the dimension, because the baseline's early exit helps
+less as the share of maximal points grows (0.8\,\% of the points in 5D,
+25.9\,\% in 10D at $10^5$ points). A million points take 0.48\,s in 5D and
+7.5\,s in 10D, with 112--145 bytes of extra memory per point, exactly what
+the implementation allocates.
+
+\begin{table}[h]
+\centering
+\caption{Median of ten repetitions, in milliseconds; ratio is brute-force
+time over \textsc{Maxima2} time.}
+\label{tab:benchmark}
+\begin{tabular}{rrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{$N = 10\,000$} & \multicolumn{3}{c}{$N = 100\,000$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$d$ & \textsc{Maxima2} & brute force & ratio & \textsc{Maxima2} & brute force & ratio \\
+\midrule
+ 5 &  4.03 &  30.4 &  7.5 &  42.3 &     689 & 16.3 \\
+ 6 &  6.43 &  54.6 &  8.5 &  72.6 &  1\,716 & 23.6 \\
+ 7 & 10.11 &  95.3 &  9.4 & 129.3 &  3\,665 & 28.3 \\
+ 8 & 15.91 & 174.1 & 10.9 & 214.2 &  5\,829 & 27.2 \\
+ 9 & 22.57 & 238.1 & 10.5 & 347.4 &  9\,740 & 28.0 \\
+10 & 28.64 & 287.2 & 10.0 & 525.9 & 14\,753 & 28.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/serial_runtime.png}
+\caption{Runtime of \textsc{Maxima2} and brute force against $N$ for five
+to ten dimensions.}
+\label{fig:runtime}
+\end{figure}
+
+\paragraph{Growth against the bound.} Over $N = 10^3 \ldots 10^5$ the
+fitted growth exponent of \textsc{Maxima2} on uniform data is 1.10 in 5D
+to 1.37 in 10D, below the 1.33 to 1.89 that $N\log^{d-2}N$ has over the
+same range. On an antichain, where every point is maximal and nothing is
+pruned, the exponents rise to 1.34--1.56 and follow the bound in 5D and
+6D (Figure~\ref{fig:complexity}). This is consistent with the bound; a
+finite range of $N$ cannot show that it is tight.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/complexity.png}
+\caption{Time divided by $N\log^{d-2}N$, on uniform data and on the
+antichain, and the fitted growth exponents.}
+\label{fig:complexity}
+\end{figure}
+
+\paragraph{Worst case.} On the antichain \textsc{Maxima2} is 2.7 to 10
+times slower than on uniform data at $10^5$ points, and the baseline
+becomes quadratic; at $10^4$ points the baseline is still 12 to 22 times
+slower than \textsc{Maxima2} (Figure~\ref{fig:worstcase}).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/worst_case.png}
+\caption{Antichain against uniform data, for both algorithms.}
+\label{fig:worstcase}
+\end{figure}
+
+\paragraph{Parallel versions.} The distributed brute force
+(marry-go-round) does not reach the sequential \textsc{Maxima2} at any
+process count up to ten: its cross-filter between the shares does not
+shrink with the number of processes. Both distributed versions of
+\textsc{Maxima2} are faster than the sequential algorithm from two
+processes on for inputs of $10^5$ points and more, with a best speed-up of
+3.1 at $10^6$ points in 10D (Figure~\ref{fig:dcspeedup}). They are limited
+by the sort on rank 0, which caps the speed-up in 5D at about five, and by
+merge work that grows with the number of slabs. Measurements on the
+cluster, on one node and on up to eight nodes with up to 128 processes,
+are prepared as SLURM jobs.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{plots/figures/mpi_maxima2_speedup.png}
+\caption{Speed-up of the two distributed versions of \textsc{Maxima2} over
+the sequential algorithm, measured in the same session.}
+\label{fig:dcspeedup}
+\end{figure}
+
+\subsection{Benchmarking Across Dimensions}
+
+Each driver takes a dimension folder and covers the full series of input
+sizes for that dimension, so runtime can be compared across both $N$ and
+$d$. Generated inputs are available for five through ten dimensions;
+smaller dimensions can be produced with the generator script if needed.
+
+% =================================================================
+\section{Progress Summary}
+% =================================================================
+
+\begin{itemize}
+    \item \textbf{Completed:} dominance relation, random data generation,
+    \textsc{Maxima2} divide-and-conquer driver that reaches the
+    $O(N \log^{d-2} N)$ bound and handles ties by reducing the dimension,
+    full recursive \textsc{Filter}/\textsc{Filter2} merge step with stable
+    partitions and a linear plane sweep, a range-based implementation of
+    both algorithms with one shared workspace, a validating point-set
+    interface, CMake build system with the benchmark drivers, nine test
+    programs and five MPI programs, two of which distribute
+    \textsc{Maxima2} itself (a merge tree and a one-round slab filter),
+    correctness validation against 16
+    hand-crafted test cases, a randomized differential test and targeted
+    tests for ties and for each part of the merge step, and a
+    benchmarking pipeline over five to ten dimensions with automated plot
+    generation.
+    \item \textbf{In progress / next steps:} replace the sort on rank 0
+    of the distributed \textsc{Maxima2} by a parallel sort, reduce the
+    data the slab version exchanges, and run all parallel programs on the
+    cluster again with the current code.
+\end{itemize}
+
+% =================================================================
+\section{Future Scope}
+% =================================================================
+
+The following extensions are planned for the next phase of the project:
+
+\begin{itemize}
+    \item \textbf{MPI implementation} --- three distributed
+    strategies (ring, fan-in/fan-out, marry-go-round) have been
+    implemented for the pairwise formulation, and two for
+    \textsc{Maxima2} itself: the input is sorted by the last coordinate
+    and cut into slabs, each rank solves its slabs with the sequential
+    algorithm, and the slab maxima are combined with \textsc{Filter},
+    either pairwise up a merge tree or in a single round after one
+    all-gather. Open points are the sequential sort on rank 0, the
+    merge work that grows with the number of slabs, and the exchanged
+    volume at cluster scale.
+    \item \textbf{CUDA implementation} --- parallelizing the dominance
+    checks and the sweep/merge steps on the GPU for large point sets.
+    \item \textbf{Performance evaluation} --- measuring speedup and
+    scale-up of the parallel (MPI/CUDA) versions relative to the
+    sequential baseline, across varying number of points $N$, dimension
+    $d$, and number of processes/threads/GPU cores, and comparing strong
+    versus weak scaling behavior for both parallelization strategies.
+\end{itemize}
+
+\end{document}

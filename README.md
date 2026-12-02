@@ -2,7 +2,7 @@
 
 A C++17 implementation and experimental study of the **maxima-of-a-point-set problem**: given N points in d-dimensional space, find all points that are not dominated by any other point (the "non-dominated" or "Pareto-optimal" points).
 
-The project implements the divide-and-conquer **MAXIMA2** algorithm and its **FILTER** merge-step subroutine, following the classical treatment of the maxima problem in computational geometry (Preparata & Shamos, *Computational Geometry: An Introduction*), and benchmarks it against a brute-force baseline.
+The project implements the divide-and-conquer **MAXIMA2** algorithm and its **FILTER** merge-step subroutine, following the classical treatment of the maxima problem in computational geometry (Preparata & Shamos, *Computational Geometry: An Introduction*), and benchmarks it against a brute-force baseline. Five MPI programs solve the same problem in parallel: two distributed versions of MAXIMA2, and three strategies that distribute the brute-force computation.
 
 ---
 
@@ -17,7 +17,9 @@ This project investigates:
 - The recursive `FILTER` merge routine and its 2D sweep base case (`FILTER2`)
 - A brute-force $O(N^2 d)$ baseline for correctness and performance comparison
 - Empirical runtime behavior across dimension and input size
-- Validation against hand-constructed test datasets
+- Validation against hand-constructed test datasets and a randomized differential test
+- Distributed MAXIMA2 with MPI: a pairwise merge tree and a one-round slab filter
+- Distributed brute force with MPI (ring, fan-in/fan-out, marry-go-round)
 
 ---
 
@@ -27,42 +29,87 @@ This project investigates:
 non-dominated-points/
 │
 ├── src/
-│   ├── main.cpp               # Benchmark driver for MAXIMA2
-│   ├── main_bruteforce.cpp    # Benchmark driver for the brute-force baseline
-│   ├── main_gen_data.cpp      # CLI entry point for random dataset generation
-│   ├── generate_data.cpp      # Random point generation
-│   ├── dominance.cpp          # Dominance relation
-│   ├── sorting.cpp            # Coordinate-based sorting helpers
+│   ├── main.cpp               # Benchmark driver: MAXIMA2 suite
+│   ├── main_bruteforce.cpp    # Benchmark driver: brute-force suite
+│   ├── benchmark_runner.cpp   # Shared timing loop and suite runner
+│   ├── benchmark.cpp          # CSV row writer (one row per configuration)
+│   ├── dataset.cpp            # Dataset loader shared by drivers and tools
+│   ├── antichain.cpp          # Worst-case input: every point maximal
+│   ├── point_set.cpp          # Point set validation (dimension consistency)
+│   ├── sorting.cpp            # Sorting and the linear merge by one coordinate
 │   ├── maxima2.cpp            # MAXIMA2 divide-and-conquer algorithm
 │   ├── brute_force_maxima.cpp # Brute-force O(N^2) maxima
-│   ├── filter.cpp             # FILTER / FILTER2
-│   ├── partition.cpp          # Equipartition of V for FILTER
-│   ├── split_u.cpp            # Threshold-based split of U for FILTER
+│   ├── filter.cpp             # FILTER / FILTER2 merge step
+│   ├── partition.cpp          # Stable median partition of V for FILTER
+│   ├── split_u.cpp            # Stable threshold split of U for FILTER
 │   ├── threshold.cpp          # Threshold extraction from V1
-│   ├── intersection.cpp       # Set intersection helper
-│   ├── benchmark.cpp          # Timing / CSV output helpers
+│   ├── tie_inputs.cpp         # Tie-heavy input generator (benchmark, MPI tests)
 │   └── print.cpp              # Console output helper
 │
-├── include/                   # Corresponding headers
+├── include/                   # Headers; dominance.hpp holds the inline dominance predicates
+│
+├── mpi_src/
+│   ├── mpi_ring_method.cpp            # Ring / round-robin implementation
+│   ├── mpi_fan_in_out.cpp             # Fan-out / reduction-tree implementation
+│   ├── mpi_marry_go_round_method.cpp  # Marry-go-round implementation
+│   ├── mpi_maxima2_tree.cpp           # Distributed MAXIMA2, pairwise merge tree (option A)
+│   ├── mpi_maxima2_slab.cpp           # Distributed MAXIMA2, slabs + one filter round (option B)
+│   ├── mpi_maxima2_common.hpp         # Slabs, merge filter, reporting and --verify for both
+│   ├── mpi_items.hpp                  # Flat-buffer conversions shared by the MPI programs
+│   └── mpi_benchmark.hpp              # Phase timing and CSV output shared by the MPI programs
 │
 ├── DataSets/                  # Generated benchmark inputs, grouped by dimension (5D-10D)
 │
 ├── validation/
-│   ├── validator.cpp/.hpp     # Loads hand-crafted test datasets
-│   ├── validation_main.cpp    # Runs MAXIMA2 against expected output (13 test cases)
-│   └── test_datasets/         # Test1.txt .. Test13.txt
+│   ├── validator.cpp          # Loads hand-crafted test datasets
+│   ├── validation_main.cpp    # Runs MAXIMA2 against expected output (16 test cases)
+│   ├── differential_test.cpp  # Randomized MAXIMA2 vs brute-force comparison
+│   ├── dominance_test.cpp     # Dominance and weak dominance on their own
+│   ├── edge_case_test.cpp     # Empty, single-point, duplicate, tie-group and 1D inputs
+│   ├── partition_filter_test.cpp # PartitionV / SplitU / merge / FILTER contracts
+│   ├── tie_test.cpp           # Tie-heavy inputs against brute force, with a time bound
+│   ├── dataset_test.cpp       # Loader refusal paths
+│   ├── benchmark_csv_test.cpp # CSV upsert and missing-dataset handling
+│   ├── antichain_test.cpp     # The worst-case generator is an antichain
+│   └── test_datasets/         # Test1.txt .. Test16.txt, MPI_Test.txt
 │
 ├── plots/
-│   ├── plot_results.py        # Generates runtime plots from benchmark CSVs
-│   └── figures/                # Output plots
+│   ├── make_figures.py        # Regenerates every figure below
+│   ├── common.py              # Paths, loaders, colours, theory curves
+│   ├── fig_serial.py          # serial_runtime.png, serial_speedup.png
+│   ├── fig_complexity.py      # complexity.png (growth against the bound)
+│   ├── fig_output.py          # output_size.png, dataset_variance.png
+│   ├── fig_memory.py          # memory.png
+│   ├── fig_worst_case.py      # worst_case.png (antichain against uniform)
+│   ├── fig_ties.py            # ties.png
+│   ├── fig_mpi.py             # mpi_scaling.png, mpi_phases.png, mpi_worst_case.png
+│   ├── fig_mpi_maxima2.py     # mpi_maxima2_*.png (the distributed MAXIMA2)
+│   ├── fig_cluster.py         # cluster_placement_*.png (one node against several)
+│   ├── data/                  # Measurement inputs for the figures (generated, not tracked)
+│   └── figures/               # Output plots
 │
-├── results/
-│   ├── maxima_benchmark.csv
-│   └── brute_force_benchmark.csv
-│
-├── figures/                    # Report figures (e.g. runtime.png)
+├── results/                   # Benchmark CSVs (generated, not tracked)
+├── tools/large_benchmark.cpp  # Million-point and peak-memory measurements
+├── tools/worst_case_benchmark.cpp  # Antichain timings (every point maximal)
+├── tools/antichain_dataset.cpp     # Writes the antichain as a dataset file for the MPI programs
+├── tools/tie_benchmark.cpp    # Timings on tie-heavy inputs, both algorithms
+├── tools/tie_dataset.cpp      # Writes a tie-heavy input as a dataset file
+├── scripts/serial_sweep.sh    # Sequential suite, million-point and memory runs
+├── scripts/mpi_marry_go.sh    # Marry-go-round over process counts
+├── scripts/mpi_ring_fan_sweep.sh # Ring and fan-in/fan-out over process counts
+├── scripts/mpi_placement_sweep.sh # Packed against spread over nodes (multi-node jobs)
+├── scripts/mpi_timing_sweep.sh   # Phase breakdown of the marry-go-round
+├── scripts/mpi_maxima2_sweep.sh  # Both distributed MAXIMA2 versions over process counts
+├── scripts/worst_case_sweep.sh   # Antichain sweep, both sequential algorithms
+├── scripts/worst_case_mpi_sweep.py  # An MPI program on the antichain, per process count
+├── scripts/tie_sweep.sh       # Tie-heavy inputs
+├── scripts/dataset_variance.sh   # MAXIMA2 on freshly generated datasets (seeds)
+├── scripts/create_testcases.py   # Generates DataSets/ (5D-10D, Test1-Test7)
+├── jobs/                      # SLURM job scripts for the cluster (see CLUSTER.md)
+├── CLUSTER.md                 # Building, running and collecting results on the cluster
+├── review_report.pdf          # Benchmark notes and discussion (source: .tex)
 ├── Thesis_Report.pdf
-├── build/                      # CMake build directory
+├── CMakeLists.txt
 └── README.md
 ```
 
@@ -79,34 +126,116 @@ p[i] >= q[i]   for all coordinates i
 p[i] >  q[i]   for at least one coordinate i
 ```
 
-A point that is dominated by any other point can never be a maximum and is discarded.
+A point that is dominated by any other point can never be a maximum and is discarded. Exact duplicates do not dominate each other, so a point that occurs twice contributes two maxima.
+
+Points are stored as `Item` (a coordinate vector), and a `PointSet` carries its dimension together with the points. Algorithms that index coordinates accept a `PointSet` and validate it, so a dimension that does not match the data is rejected with `std::invalid_argument` instead of reading out of bounds.
 
 ### 2. Random Point Generation
 
-`generateData(n, D)` produces `n` points with `D` integer coordinates, each drawn uniformly from `[1, 100]`, used to benchmark the algorithms across dimensions and input sizes.
+[`scripts/create_testcases.py`](scripts/create_testcases.py) writes the benchmark inputs: `N` points with `D` coordinates, each drawn uniformly from `[0, 1]` and rounded to six decimals for storage. Every dimension directory contains `Test1` … `Test7` with 50, 100, 500, 1 000, 10 000, 100 000 and 1 000 000 points respectively.
+
+The datasets are not tracked, so a fresh clone regenerates them from the repository root. A full run writes about 430 MB (the largest file is `10D_Data/Test7.txt` at 90 MB) and takes a few minutes:
+
+```bash
+python3 scripts/create_testcases.py            # all of 5D-10D, Test1-Test7
+python3 scripts/create_testcases.py --dimensions 5 --points 50 100   # a quick subset
+python3 scripts/create_testcases.py --seed 7   # reproducible values
+```
 
 ### 3. Brute-Force Maxima
 
-`BruteForceMaxima(points, d)` checks every point against every other point directly ($O(N^2 d)$) and keeps the ones that are never dominated. It's the correctness and performance baseline that `MAXIMA2` is measured against, and it's also what `MAXIMA2` falls back to when a recursive split can't separate the points (e.g. all points tie on the split coordinate).
+`BruteForceMaxima(pointSet)` checks every point against every other point directly ($O(N^2 d)$) and keeps the ones that are never dominated. It stops comparing a point at its first dominator, so on random data, where most points are dominated early, it is much faster than its bound. It is the reference implementation and the performance baseline.
 
 ### 4. MAXIMA2 — Divide-and-Conquer Maxima
 
-1. Sort the point set by its last coordinate.
-2. Split at the median (adjusted so that tied values on the split coordinate all land on the same side, preserving correctness). If the split can't separate the set at all, fall back to `BruteForceMaxima`.
-3. Recursively compute the maxima of each half, giving `M1` (lower half) and `M2` (upper half).
-4. **Merge**: every point of `M2` survives automatically, since it was sorted to dominate on the split coordinate. A point of `M1` survives only if no point of `M2` dominates it on the remaining `d-1` coordinates — this check is delegated to `FILTER`.
+`MAXIMA2(pointSet)` sorts one working copy of the points by their last coordinate and then recurses:
+
+1. **Split** at the median. Points tied on the split coordinate must stay on one side, otherwise the merge could discard a point that nothing dominates; when the median falls inside a tie group, the split moves to the nearer edge of that group.
+2. **Recurse** on both halves, giving `M1` (lower half) and `M2` (upper half).
+3. **Merge**: every point of `M2` survives, because it is strictly larger on the split coordinate. A point of `M1` survives only if no point of `M2` weakly dominates it on the other `d-1` coordinates — this is `FILTER`. The survivors and `M2` are then merged in linear time so that the result is ordered by coordinate 1 (the second coordinate; this section numbers coordinates from 0, as the code does), the order `FILTER` needs from its inputs.
+
+Two further cases keep the bound on awkward inputs:
+
+- **A range tied completely on the split coordinate** cannot be split by it, and that coordinate cannot decide dominance between its points. The range is solved as the same problem on the remaining `d-1` coordinates. An earlier version fell back to pairwise comparison here, which made large tie groups quadratic.
+- **Ranges of at most 32 points** are solved by pairwise comparison and then sorted by coordinate 1. The cut-off is a constant, so it changes the running time by a constant factor only (`NDP_MAXIMA_SMALL_RANGE`).
+
+The cost is $O(N \log^{d-2} N)$ for $d \ge 3$, the bound of Preparata and Shamos. The recursion works on disjoint ranges of one buffer and compacts each result to the front of its range, so no level allocates a subset; the temporary space for the stable partitions and merges is one workspace of $N$ points and $2N$ keys, allocated once and shared by the whole recursion.
 
 ### 5. FILTER — Recursive Merge Step
 
-`FILTER(U, V, d)` computes, for two point sets `U` and `V`, the subset of `U` not dominated by any point of `V`. It recurses by equipartitioning `V` and splitting `U` at the corresponding threshold, recursing three ways (`U2` vs `V2`, `U1` vs `V1`, and `U1` vs `V2` with one fewer dimension), and combining the results. It bottoms out at a linear-time 2D sweep (`FILTER2`) once only two coordinates remain relevant, plus a few cheap base cases (`U` empty, `V` empty, `|V| = 1`, `d = 1`).
+`FILTER(U, V, d)` computes the subset of `U` that no point of `V` weakly dominates on the first `d` coordinates. Its recursive case:
 
-### 6. Validation
+1. partitions `V` at its median on its last compared coordinate, `d-1` (found by selection, not sorting) into `V1` and `V2`, **stably**, so both halves stay ordered by coordinate 1;
+2. splits `U` at the largest value of `V1` on that coordinate, also stably;
+3. recurses three ways: `U2` against `V2` and `U1` against `V1` on `d` coordinates, then the survivors of `U1` against `V2` on `d-1` coordinates (the same intersection as filtering both, without materialising two sets);
+4. merges the two runs of survivors, and the two halves of `V`, back into coordinate-1 order in linear time.
 
-`validator` loads hand-built datasets from `validation/test_datasets/` (input points plus their expected maxima) and checks `MAXIMA2`'s output against all 13 of them.
+It bottoms out at `FILTER2`, a linear sweep over the last two coordinates, which is linear only because both inputs arrive sorted by coordinate 1 — the whole recursion keeps that order instead of sorting inside the sweep. Cheap base cases handle `U` or `V` empty, `|V| = 1`, `d = 1`, and small products `|U|·|V| ≤ 1024`, which are compared pairwise (`NDP_FILTER_PAIRWISE_LIMIT`, again a constant factor only). With linear partitions, merges and base case, a call on $n$ points costs $O(n \log^{d-2} n)$. An earlier version sorted inside the partition and inside `FILTER2`, which added a logarithmic factor at every level and made the whole algorithm $O(N \log^{d-1} N)$.
 
-### 7. Benchmarking
+`V` is only reordered, never shortened, because `MAXIMA2` still needs all of `M2` after the merge. `FILTER` uses **weak** dominance because the coordinate it no longer compares already dominates strictly: a point that merely ties on the compared coordinates is dominated.
 
-`non_dominated_points` runs `MAXIMA2` and `brute_force` runs `BruteForceMaxima` over the generated datasets in `DataSets/`, averaging over multiple iterations per configuration, and writes median timings to `results/maxima_benchmark.csv` and `results/brute_force_benchmark.csv` respectively. `plots/plot_results.py` then renders runtime curves into `plots/figures/`.
+### 6. Distributed MAXIMA2
+
+Both MPI versions start like the sequential algorithm. Rank 0 sorts the input by the last coordinate and cuts it into slabs of consecutive points; a cut that would separate points with equal last coordinates moves to the nearer edge of their group, so a point of a higher slab is always strictly larger on that coordinate than every point of a lower slab. Every rank computes the maxima of its slabs with the sequential `MAXIMA2`. Merging two slabs is then exactly the merge step of `MAXIMA2`: the lower slab's maxima are filtered against the higher slab's on the other `d-1` coordinates with `FILTER`, and the higher slab's maxima all survive. The two programs differ in how the slabs are combined:
+
+- **`MPI_Maxima2Tree` (option A, merge tree).** One slab per rank, combined in $\lceil \log_2 P \rceil$ levels. At level $s$ a rank that is a multiple of $2s$ receives the maxima of the next $s$ slabs from its partner and filters its own against them. Rank 0 ends with the result. Half the active ranks drop out at each level, and the last merge runs on rank 0 alone.
+- **`MPI_Maxima2Slab` (option B, one filter round).** One `MPI_Allgatherv` gives every rank the maxima of all slabs, and every rank filters its own slab maxima against the maxima of all higher slabs, independently of the others. This is correct because a dominating point that is not itself a slab maximum is dominated by a maximum of its slab, which then dominates as well. Since the lowest slab is filtered against everything and the highest against nothing, the input is cut into $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$, which evens out the filtering work. Rank 0 gathers the survivors.
+
+Both time the run from a barrier after the file has been read to the moment rank 0 holds the result, so the sort is included, as it is in the sequential timing. The phases (sort, scatter, local `MAXIMA2`, filter, exchange, barrier, gather, buffer copies) are those of the rank that finished last and add up to its total. Each program appends to `results/mpi_maxima2_{tree,slab}_benchmark.csv` and `..._timing.csv`. Both take `--verify`, which makes rank 0 compare its result with a sequential computation after the measurement.
+
+### 7. Validation
+
+Thirty-seven tests run under CTest. Each has a time bound, so a deadlock or a return of quadratic behaviour shows up as one failed test instead of a run that has to be interrupted.
+
+**Algorithms.** `validator` loads 16 hand-built datasets from `validation/test_datasets/` (input points, dimension and expected maxima) and compares `MAXIMA2`'s output with the expected set, independent of ordering. `differential_test` compares `MAXIMA2` against `BruteForceMaxima` over 13 104 generated cases (dimensions 2–8, point counts 2–40, integer and fractional coordinate ranges chosen to produce ties and duplicates) and checks that inconsistent point sets are rejected. `tie_groups` compares the two on tie-heavy inputs up to 200 000 points, one of them 60 % tied on the split coordinate. All use fixed seeds, so a failure is reproducible.
+
+**Primitives and edge cases.** `dominance_relation` pins down `Dominates` and `WeaklyDominates` on their own, including the rule that a tie is not an improvement, antisymmetry and transitivity — a difference between the two algorithms cannot expose a mistake they share. `edge_cases` covers what the random sweep never generates: the empty set, a single point, exact duplicates, every point in one tie group, a tie group across the median, points tied on two coordinates, one dimension and twelve dimensions, each against a hand-written answer. `partition_filter` states the contracts of `PartitionV`, `SplitU`, the merge and `FILTER` directly: the partitions are stable, `FILTER` returns its ranges ordered by coordinate 1, it removes points that merely tie, never drops a point of `V`, and agrees with a direct computation for `d` = 3 to 6.
+
+**Full recursion.** The size cut-offs mean that small inputs never reach the deep recursion. `differential_test`, `edge_cases`, `partition_filter` and `tie_groups` are therefore built a second time against a copy of the library with both cut-offs disabled (`*_full_recursion`), so every base case of `FILTER` and every tie path of `MAXIMA2` runs on the small, hand-checkable inputs as well.
+
+**Pipeline.** `dataset_loader` covers the loader's refusal paths; `benchmark_pipeline` covers the CSV upsert (one row per configuration, header written once) and the suite's handling of a missing dataset, which must be skipped and reported rather than recorded as a zero timing; `antichain_generator` checks that the worst-case input really is an antichain and that both algorithms return every point.
+
+**Distributed.** The three brute-force MPI programs are run on a fixture with a known answer (4 maxima) at the process counts where the token passing wraps around: `MPI_Marrygomethod` at 1, 2 and 3 ranks, `MPI_Ringmethod` and `MPI_FanInOut` at 2 and 3. Their results are checked by regular expression against the programs' own output, so a program that computes the wrong set fails even though it exits successfully. The two distributed MAXIMA2 programs check more: with `--verify`, rank 0 compares the full result, point by point, with a sequential computation after the timed region. They run on the fixture at 1, 2, 3 and 5 ranks (so some slabs are empty), and on two tie-heavy inputs written by `tie_dataset` at 3 and 8 ranks: one with 60 % of the points tied on the split coordinate, which moves the slab boundaries, and one with three values per coordinate.
+
+```bash
+cd build && ctest --output-on-failure
+```
+
+### 8. Benchmarking
+
+`Maxima_method` runs `MAXIMA2` and `brute_force` runs `BruteForceMaxima` over the datasets in `DataSets/`, taking the median of ten repetitions per configuration and writing to `results/maxima_benchmark.csv` and `results/brute_force_benchmark.csv` respectively. Both drivers share the same loader and timing code.
+
+Both drivers cover `Test1` through `Test6` (50 to 100 000 points); `Test7` holds 1 000 000 points and is reserved for the parallel experiments, since the quadratic baseline cannot process it. Each configuration occupies exactly one row, so re-running a dimension replaces that dimension's measurements instead of appending duplicates, while other dimensions are preserved. Every row carries the median of the repetitions together with the fastest and slowest one, so plots can show how much a single measurement varies. A dataset that cannot be read is reported and skipped rather than recorded as a zero timing, and the driver then exits with a non-zero status.
+
+`large_benchmark` measures the configurations the drivers cannot cover: the million-point `Test7` datasets and the peak memory needed on top of the input. It handles one dataset per process, so the resident-memory high-water mark belongs to that run alone, and appends a row to the CSV it is given.
+
+`worst_case_benchmark` measures the opposite endpoint to the random datasets: an antichain, where no point dominates another and every point is maximal. It builds the input in memory from integer cuts that all sum to the same constant, so domination is impossible by construction, and it refuses to write a row unless the output really has `N` points. One configuration and one algorithm per process.
+
+`tie_benchmark` times both algorithms on inputs with many equal values: a growing share of points tied on the split coordinate, or every coordinate drawn from a few values. Both algorithms see the same seeded input, so their maxima counts are compared row by row.
+
+All five MPI programs time a run end to end, from a barrier after the file has been read to the moment rank 0 holds the result, and split it into phases (sort, scatter, local work, cross-filter or filter, communication, barrier wait, gather and the remaining buffer copies; the brute-force programs do not sort). The split is taken from the rank that finished last, so its parts add up to the total; each program prints it as one summary line. The marry-go-round program also writes `results/mpi_marry_go_round_timing.csv` with that split per run, the busiest rank's communication, the bytes exchanged and a load-imbalance ratio.
+
+The figure scripts read the CSVs and never time anything themselves; `python3 plots/make_figures.py` writes all of them:
+
+| Figure | Question it answers |
+|--------|---------------------|
+| `serial_runtime.png` | How do MAXIMA2 and brute force grow with N, per dimension, and how much do repetitions vary? |
+| `serial_speedup.png` | How much faster is MAXIMA2, and why does the advantage depend on the share of maxima? |
+| `complexity.png` | Does the measured growth stay within $O(N \log^{d-2} N)$, on uniform data and on the antichain? |
+| `output_size.png` | Does the number of maxima match its expectation for random points? |
+| `dataset_variance.png` | How much does a result depend on the particular random dataset, against repetition noise? |
+| `memory.png` | How much memory does a run add, and does it match what the code allocates? |
+| `worst_case.png` | What does the antichain, where nothing is pruned, cost each algorithm? |
+| `ties.png` | Does MAXIMA2 stay fast when many points share a value? |
+| `mpi_scaling.png` | How does the marry-go-round scale, and how many processes does it need to match one core of MAXIMA2? |
+| `mpi_phases.png`, `mpi_worst_case.png` | Where does the MPI wall time go as P grows, on uniform data and on the antichain? |
+| `mpi_maxima2_scaling.png` | How fast are the two distributed MAXIMA2 versions against P, next to the marry-go-round and the sequential MAXIMA2? |
+| `mpi_maxima2_speedup.png` | What speed-up do they reach over the sequential MAXIMA2, the baseline a parallel program has to beat? |
+| `mpi_maxima2_phases.png` | Where does their time go? |
+| `mpi_maxima2_volume.png` | How much does the merge have to handle as P grows? |
+| `mpi_maxima2_worst_case.png` | How do all three parallel programs behave on the antichain? |
+
+The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The measurements and their discussion are in [review_report.pdf](review_report.pdf) (source: [review_report.tex](review_report.tex)).
 
 ---
 
@@ -115,62 +244,147 @@ A point that is dominated by any other point can never be a maximum and is disca
 ### Prerequisites
 
 - C++17-capable compiler (GCC / Clang / MSVC)
-- CMake ≥ 3.10
-- Python 3 (for plotting benchmark results)
+- CMake ≥ 3.15
+- An MPI implementation (optional; the MPI programs are skipped when it is absent)
+- Python 3 with pandas, numpy and matplotlib (for the figures)
 
 ### Build
 
 ```bash
-mkdir -p build
-cd build
-cmake ..
-cmake --build .
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-This produces four executables:
+Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (default `ON`), `NDP_SANITIZE` (default `OFF`) and `NDP_WARNINGS_AS_ERRORS` (default `OFF`).
 
-| Executable              | Purpose                                                        |
-|--------------------------|------------------------------------------------------------------|
-| `non_dominated_points`   | Runs the `MAXIMA2` benchmark suite over the generated datasets   |
-| `brute_force`            | Runs the brute-force baseline benchmark over the same datasets   |
-| `generate_data`          | Generates random point datasets into `DataSets/`                 |
-| `validator`              | Runs `MAXIMA2` against the hand-crafted test datasets             |
+### Executables
+
+| Executable            | Purpose                                                        |
+|------------------------|----------------------------------------------------------------|
+| `Maxima_method`        | Benchmark suite for `MAXIMA2` over one dimension folder        |
+| `brute_force`          | Benchmark suite for the brute-force baseline                   |
+| `large_benchmark`      | Million-point and peak-memory measurement (one dataset/process) |
+| `worst_case_benchmark` | Antichain timing for one algorithm and configuration            |
+| `antichain_dataset`    | Writes the antichain to a dataset file for the MPI programs     |
+| `tie_benchmark`        | Timing on tie-heavy inputs for one algorithm and configuration  |
+| `validator`, `differential_test`, `tie_test`, `edge_case_test`, `partition_filter_test`, `dominance_test`, `dataset_test`, `benchmark_csv_test`, `antichain_test` | Test programs, run by CTest (four also as `*_full_recursion`) |
+| `MPI_Ringmethod`       | Ring / round-robin distributed maxima                          |
+| `MPI_FanInOut`         | Fan-out / reduction-tree distributed maxima                    |
+| `MPI_Marrygomethod`    | Marry-go-round distributed maxima                              |
+| `MPI_Maxima2Tree`      | Distributed MAXIMA2, pairwise merge tree (`--verify` checks the result) |
+| `MPI_Maxima2Slab`      | Distributed MAXIMA2, slabs and one filter round (`--verify` checks the result) |
+| `tie_dataset`          | Writes a tie-heavy input as a dataset file                      |
 
 ### Run
 
+All benchmark paths are relative to the build directory.
+
 ```bash
-./generate_data            # (re)generate benchmark datasets
-./non_dominated_points      # MAXIMA2 benchmark
-./brute_force                # brute-force benchmark
-./validator                   # correctness validation against test datasets
-python3 ../plots/plot_results.py   # render runtime plots
+./Maxima_method ../DataSets/5D_Data  # MAXIMA2 benchmark for the 5D datasets
+./brute_force ../DataSets/5D_Data    # brute-force benchmark for the same data
+ctest --output-on-failure            # the whole suite
 ```
+
+### Reproducing every measurement and figure
+
+Each sweep is a committed script; none of the CSVs or figures is edited by hand. From the repository root, after building with MPI:
+
+```bash
+export FI_PROVIDER=tcp                                  # macOS + MPICH, see below
+(cd build && ../scripts/serial_sweep.sh)                # sequential suite, 10^6 points, memory
+scripts/worst_case_sweep.sh build/worst_case_benchmark plots/data/worst_case_all_maxima.csv
+python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_Marrygomethod \
+        --dataset-tool build/antichain_dataset --processes 8
+python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_Marrygomethod \
+        --dataset-tool build/antichain_dataset --processes 1 2 4 10 \
+        --dimensions 5 10 --points 10000 100000
+(cd build && ../scripts/mpi_timing_sweep.sh)            # MPI phase breakdown
+(cd build && NP="1 2 3 4 5 6 7 8 9 10" ../scripts/mpi_marry_go.sh)
+(cd build && ../scripts/mpi_maxima2_sweep.sh)           # both distributed MAXIMA2 versions
+for v in tree slab; do                                  # ... and on the antichain
+  b=MPI_Maxima2Tree; [ $v = slab ] && b=MPI_Maxima2Slab
+  python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/$b \
+        --dataset-tool build/antichain_dataset --algorithm mpi_maxima2_$v \
+        --scaling-output plots/data/worst_case_mpi_maxima2_${v}_scaling.csv \
+        --processes 1 2 4 8 10 --dimensions 5 10 --points 10000 100000
+done
+scripts/dataset_variance.sh build/large_benchmark       # ten freshly generated datasets per size
+scripts/tie_sweep.sh build/tie_benchmark                # tie-heavy inputs
+python3 plots/make_figures.py                           # every figure in plots/figures/
+```
+
+The MPI sweep scripts start each campaign with fresh CSVs and move files from an earlier campaign aside with a time stamp, so one file never mixes two generations of runs.
+
+The MPI programs take a dataset path. Rank 0 reads it with the same loader as the sequential drivers, so a missing, truncated or inconsistent file stops the run with an error instead of being processed as zeros:
+
+```bash
+mpiexec -n 4 ./MPI_FanInOut ../DataSets/10D_Data/Test6.txt
+```
+
+On macOS with MPICH, the default libfabric provider can hang in `MPI_Finalize` after a program has already printed its result; whether it does depends on how the binary happens to be linked, not on the program. Run with `FI_PROVIDER=tcp` (e.g. `FI_PROVIDER=tcp mpiexec -n 4 ...`) to avoid it. CTest sets this for the MPI tests on macOS.
+
+`scripts/mpi_marry_go.sh` drives the marry-go-round benchmark across process counts and repetitions, and `scripts/mpi_timing_sweep.sh` produces its phase breakdown. Run both from a build directory, since the program writes to `../results/`.
+
+### On the cluster
+
+[CLUSTER.md](CLUSTER.md) explains the whole cycle for a SLURM cluster reached over `ssh`: which files to copy, the job scripts in [`jobs/`](jobs) (build and tests, the sequential baselines, every MPI program on one node, and one node against up to eight nodes at up to 128 processes), how to download the results into `cluster_data/`, and how to make the figures and PDFs from them without touching the local measurements.
 
 ---
 
 ## Experimental Results
 
-Benchmark results are stored in `results/maxima_benchmark.csv` and `results/brute_force_benchmark.csv`, and visualized in `plots/figures/runtime.png`, showing execution time as a function of point count for each tested dimension (2 through 10).
+Measured on one machine (Apple M4, 4 performance + 6 efficiency cores, Apple clang 21, `-O3 -DNDEBUG`, MPICH 5.0.1). The CSVs are generated rather than committed, because they depend on the machine and compiler; the figures are in [`plots/figures/`](plots/figures) and the full discussion, with every caveat, is in [review_report.pdf](review_report.pdf).
 
-<!-- TODO: Insert discussion of observed scaling behavior vs. theoretical bound -->
+### Sequential
+
+Median of ten repetitions, in milliseconds:
+
+| d | MAXIMA2, 10⁴ | brute force, 10⁴ | ratio | MAXIMA2, 10⁵ | brute force, 10⁵ | ratio | maxima at 10⁵ |
+|--:|--:|--:|--:|--:|--:|--:|--:|
+| 5 | 4.03 | 30.4 | 7.5× | 42.3 | 689 | 16.3× | 0.8 % |
+| 6 | 6.43 | 54.6 | 8.5× | 72.6 | 1 716 | 23.6× | 2.3 % |
+| 7 | 10.11 | 95.3 | 9.4× | 129.3 | 3 665 | 28.3× | 5.2 % |
+| 8 | 15.91 | 174.1 | 10.9× | 214.2 | 5 829 | 27.2× | 9.0 % |
+| 9 | 22.57 | 238.1 | 10.5× | 347.4 | 9 740 | 28.0× | 16.1 % |
+| 10 | 28.64 | 287.2 | 10.0× | 525.9 | 14 753 | 28.1× | 25.9 % |
+
+- **Growth.** Between 10³ and 10⁵ points the runtime grows like N^1.10 (5D) to N^1.37 (10D), below the N^1.33 to N^1.89 of the bound over the same range (`complexity.png`).
+- **A million points.** 0.48 s in 5D and 7.5 s in 10D. The memory added is 112, 128 and 144 bytes per point, exactly what the implementation allocates (`memory.png`).
+- **Worst case.** On an antichain, where every point is maximal, `MAXIMA2` is 2.7–10× slower than on uniform data; its growth exponents (1.34–1.56) follow the bound in 5D and 6D, and the baseline becomes quadratic (`worst_case.png`).
+- **Ties.** Large tie groups no longer slow the algorithm down; it gets slightly faster as they grow (`ties.png`).
+- **Datasets.** The number of maxima agrees with the exact expectation for random points. Between freshly generated datasets of one size, the runtime varies by 1–4 % (`output_size.png`, `dataset_variance.png`).
+
+### Parallel
+
+- **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`mpi_scaling.png`, `mpi_phases.png`).
+- **Distributed `MAXIMA2` (tree and slab).** Both are faster than the sequential algorithm from two processes on, for 10⁵ points and more. Best speed-up over the sequential `MAXIMA2`, measured in the same session:
+
+| Input | Sequential | Tree (A) | Slab (B) |
+|---|--:|--:|--:|
+| 5D, 10⁶ | 471 ms | 1.8× at P = 6 | 1.8× at P = 6 |
+| 10D, 10⁵ | 525 ms | 2.5× at P = 8 | 2.9× at P = 8 |
+| 10D, 10⁶ | 7 428 ms | 3.1× at P = 7 | 3.1× at P = 6 |
+
+  What limits them:
+  - the sort on rank 0, which caps the 5D speed-up at about five;
+  - merge work, which grows with the number of slabs;
+  - in all likelihood, the mix of fast and slow cores beyond six ranks.
+
+  On the antichain at eight processes, B is 3.4× faster than the sequential `MAXIMA2` in 10D at 10⁵ points, and 19× faster than the marry-go-round (`mpi_maxima2_*.png`).
+
+The October cluster results were made with the previous code and are kept in `results/archive_old_code/`. New cluster runs are prepared as job scripts; see [CLUSTER.md](CLUSTER.md).
 
 ---
 
 ## Roadmap
 
-The current codebase is a sequential baseline. Planned next steps:
+The sequential algorithm reaches its bound; three distributed brute-force programs and two distributed versions of `MAXIMA2` are in place. Open work:
 
-- **Parallel brute-force implementation** — parallelize the pairwise dominance checks (embarrassingly parallel across the outer loop), as a first, simple speedup target before tackling the divide-and-conquer version.
-- **Parallel MAXIMA2 / FILTER implementation** — parallelize the divide-and-conquer recursion itself: the two recursive `MAXIMA2` calls on `S1`/`S2` are independent and can run concurrently, as can `FILTER`'s three-way recursive split (`U2` vs `V2`, `U1` vs `V1`, `U1` vs `V2`), with attention to load balancing since the three branches aren't generally the same size.
-  - **MPI (OpenMPI)** — distribute the recursion across multiple processes.
-  - **CUDA** — parallelize the dominance checks and the sweep/merge steps on the GPU for large point sets.
-  - **Multithreading (e.g. `std::thread` / OpenMP)** as a lighter-weight intermediate step before MPI/CUDA, if useful for shared-memory experiments.
-- **Speedup and scale-up evaluation** — benchmark both parallel versions against their sequential counterparts across:
-  - number of points $N$
-  - dimension $d$
-  - number of processes / threads / GPU cores
-  - strong scaling vs. weak scaling behavior
-- **Central hypothesis to test**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale — i.e. that algorithmic efficiency (sub-quadratic sequential work) compounds with parallelism rather than being made irrelevant by it. This means benchmarking both baselines *and* both parallel versions side by side, not just the two sequential or two parallel versions in isolation, so the comparison isolates the effect of the algorithm from the effect of parallelization.
+- **The sort on rank 0** of the distributed `MAXIMA2` is its largest sequential part; a parallel sample sort would remove it.
+- **The volume of the slab version.** Every rank receives every slab maximum; a rank needs only those of the slabs above its own.
+- **Shared-memory parallelism** (OpenMP tasks for the two recursive calls of `MAXIMA2` and the independent sub-problems of `FILTER`) as a second level beside MPI.
+- **The cluster.** The archived cluster run (`results/archive_old_code/`) was made with the previous code. The job scripts in `jobs/` measure all programs again on one node, and compare one node with up to eight nodes at up to 128 processes ([CLUSTER.md](CLUSTER.md)).
+- **Central hypothesis to test**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale — that algorithmic efficiency compounds with parallelism rather than being made irrelevant by it. This means benchmarking both baselines *and* both parallel versions side by side on the same hardware.
 
 ---
 
@@ -184,4 +398,4 @@ Bergische Universität Wuppertal
 
 ## License
 
-This project is intended for academic and research purposes.
+See [LICENSE](LICENSE). The project is intended for academic and research purposes.

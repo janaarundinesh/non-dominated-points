@@ -1,9 +1,11 @@
 #include "brute_force_maxima.hpp"
 #include "dominance.hpp"
+#include "point_set.hpp"
 
-std::vector<Item> BruteForceMaxima(
-    const std::vector<Item>& points,
-    size_t d)
+#include <stdexcept>
+#include <vector>
+
+std::vector<Item> BruteForceMaxima(const std::vector<Item>& points, size_t d)
 {
     std::vector<Item> result;
 
@@ -29,4 +31,15 @@ std::vector<Item> BruteForceMaxima(
     }
 
     return result;
+}
+
+std::vector<Item> BruteForceMaxima(const PointSet& set)
+{
+    if (!IsValid(set))
+    {
+        throw std::invalid_argument(
+            "BruteForceMaxima: point set has zero dimension or a point with the wrong coordinate count");
+    }
+
+    return BruteForceMaxima(set.points, set.dimensions);
 }

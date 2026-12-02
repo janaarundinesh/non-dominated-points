@@ -1,0 +1,764 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{hyperref}
+
+\graphicspath{{plots/figures/}}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\emergencystretch}{3em}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue!50!black}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\bfseries Benchmark notes on the non-dominated points project\\
+\large The rewritten MAXIMA2, two distributed versions of it, and what the
+measurements do and do not show}
+\author{Arundinesh}
+\date{2 December 2026}
+
+\begin{document}
+
+\maketitle
+
+\noindent\textit{Working notes. Every number below was measured on my laptop
+with the code in this repository, in one measurement campaign, unless I say
+otherwise. The cluster results from October were made with the previous code;
+they are archived under \code{results/archive\_old\_code/} and are not mixed
+with anything here.}
+
+\section{What changed since the last notes}
+
+The last version of these notes found more problems than it solved. Going
+through them properly changed the code, not only the text:
+
+\begin{itemize}
+  \item \code{MAXIMA2} did not meet the bound I was quoting for it. Its merge
+        sorted inside the partition and inside the two-dimensional base case,
+        which costs an extra logarithmic factor per level: the implementation
+        was $O(N\log^{d-1}N)$, not $O(N\log^{d-2}N)$. It now keeps every range
+        ordered by the second coordinate through the whole recursion, so it
+        meets the textbook bound (Section~\ref{sec:bound}).
+  \item A large group of points tied on the split coordinate made the old code
+        fall back to pairwise comparison, which is quadratic. Ties are now
+        handled inside the recursion (Section~\ref{sec:ties}).
+  \item The MPI timers started after the scatter and stopped before the gather,
+        and the three MPI programs held the data in different layouts. All MPI
+        programs now share one loader, one layout and one timer that runs from a
+        barrier after reading the file to the moment rank 0 holds the result.
+  \item There are now two distributed versions of \code{MAXIMA2} itself, not
+        only distributed brute force (Section~\ref{sec:dc}).
+  \item Several statements in the old notes were arithmetically wrong or
+        explained the wrong cause; they are corrected where the topic comes up
+        and collected in Section~\ref{sec:corrections}.
+\end{itemize}
+
+\section{The setup, and what the timers contain}
+\label{sec:setup}
+
+One machine: Apple M4 laptop with four performance and six efficiency cores,
+Apple clang 21, \code{-O3 -DNDEBUG}, warnings promoted to errors, MPICH 5.0.1.
+On macOS MPICH's default network provider can hang in \code{MPI\_Finalize}
+depending only on how the binary is linked; every MPI run here used
+\code{FI\_PROVIDER=tcp}, which does not.
+
+Repetitions differ by experiment, so I give them with every table: the serial
+suite takes the median of ten repetitions, the million-point runs and the
+antichain runs the median of five (three at $10^5$ points), the MPI phase
+breakdown five runs, and the MPI process sweeps three runs per point.
+
+What each timer covers:
+
+\begin{itemize}
+  \item \code{MAXIMA2}: the copy of the input, the sort by the last coordinate,
+        the recursion and the final resize.
+  \item Brute force: the double loop only; the input is already in memory.
+  \item Every MPI program: from a barrier after rank 0 has read the file to the
+        moment rank 0 holds the result, so scatter and gather are inside, and
+        for the distributed \code{MAXIMA2} also the sort on rank 0. Each rank
+        times its phases and books whatever lies between them (copying points
+        into and out of message buffers) as \emph{other}, so the phases of the
+        rank that finished last add up exactly to the reported wall time. The
+        merge tree reports rank 0's phases instead, for the reason given in
+        Section~\ref{sec:odd}.
+\end{itemize}
+
+The datasets are \code{Test1}--\code{Test7} in \code{DataSets/}: 50, 100, 500,
+1\,000, 10\,000, 100\,000 and 1\,000\,000 independent uniform points per
+dimension, five to ten dimensions. \code{MAXIMA2} and brute force return the
+same number of maxima for every shared configuration.
+
+\section{The algorithm now meets its bound}
+\label{sec:bound}
+
+The merge step \code{FILTER} recurses three ways and bottoms out in a sweep
+over two coordinates. The sweep is linear only if both of its inputs are
+already sorted by one coordinate; the old code sorted them inside the sweep,
+and it also sorted inside the median partition. Both sorts sat inside every
+level of a recursion of depth $\log N$, which is where the extra factor came
+from.
+
+The rewrite keeps every range ordered by the second coordinate, as an
+invariant of both recursions:
+
+\begin{itemize}
+  \item the median of $V$ is found by selection, and both partitions are
+        stable, so the halves keep their order;
+  \item after the three recursive calls, the two runs of survivors and the two
+        halves of $V$ are merged back into order in linear time, and
+        \code{MAXIMA2} merges $M_1$ and $M_2$ the same way;
+  \item one workspace of $N$ points and $2N$ keys serves the whole recursion.
+\end{itemize}
+
+With linear partitions, merges and base case, \code{FILTER} on $n$ points costs
+$O(n\log^{d-2}n)$ and \code{MAXIMA2} $O(N\log^{d-2}N)$ for $d \ge 3$. Two
+cut-offs keep small sub-problems cheap: ranges of at most 32 points are solved
+by direct comparison, and so are merges with $|U|\cdot|V| \le 1024$. Both are
+constants and change the running time by a constant factor only.
+
+This is not free. In a same-session comparison of the old and the new code on
+the same datasets, the new code was 14\,\% slower in 5D and 6--8\,\% slower in
+10D at $10^5$ points; the stable partitions and merges move every point more
+often than the old in-place swaps did. Section~\ref{sec:odd} explains why I do
+not compute this difference from the old and new CSVs instead. The trade is
+the bound, and robustness on ties.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{complexity.png}
+\caption{Left and middle: time divided by $N\log_2^{d-2}N$, scaled to 1 at
+$N=1000$, on uniform data and on the antichain (Section~\ref{sec:worstcase}). A
+curve that stays at or below 1 grows no faster than the bound. Right: the
+exponent $p$ of $t\propto N^p$ fitted over $N=10^3\ldots10^5$, next to the
+exponent the bound itself has over the same range.}
+\label{fig:complexity}
+\end{figure}
+
+Figure~\ref{fig:complexity} is the check. On uniform data every normalised
+curve falls, so the measured cost grows more slowly than the bound; the fitted
+exponents are 1.10 (5D) to 1.37 (10D), against 1.33 to 1.89 for
+$N\log^{d-2}N$ over the same range. On the antichain, where nothing is pruned,
+the 5D and 6D curves stay flat (exponents 1.34 and 1.46 against 1.33 and
+1.44), and from 7D on they fall. That is consistent with the bound. It does not
+show that the bound is tight: a fitted exponent over two decades says nothing
+about the constant hidden in the $O$, and I would not claim more than
+``consistent with''.
+
+\subsection{Ties}
+\label{sec:ties}
+
+The split at the median must keep points with the same last coordinate on one
+side, otherwise the merge can discard a point that nothing dominates. The old
+code moved the split to the right edge of the tie group, and when there was no
+right edge left it compared every pair in the range. With more than half of the
+points tied at the top value, that turns the whole problem quadratic: a one-off
+measurement against the previous commit, with 55\,\% of the points tied at the
+top, took 54\,ms, 206\,ms and 815\,ms at 5\,000, 10\,000 and 20\,000 points, a
+factor of four per doubling.
+
+The new code splits at whichever edge of the tie group is nearer to the median.
+A range that ties completely on the split coordinate cannot be decided by that
+coordinate at all, so it is solved as the same problem on the remaining $d-1$
+coordinates, which keeps the recursion's bound.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{ties.png}
+\caption{Left: a growing share of the points tied on the split coordinate.
+Right: every coordinate drawn from a few values. \code{tie\_benchmark}, median
+of five runs (three at $10^5$ points); brute force up to $10^4$ points.}
+\label{fig:ties}
+\end{figure}
+
+Figure~\ref{fig:ties} shows the result: \code{MAXIMA2} gets slightly
+\emph{faster} as the tie group grows (5D, $10^5$ points: 42\,ms with no ties,
+27\,ms with all points tied), because ties shrink the output and a fully tied
+range loses a dimension. With few distinct values per coordinate the output is
+tiny and both algorithms are fast. Brute force and \code{MAXIMA2} returned the
+same number of maxima on all 22 configurations measured with both, and the test
+suite compares the actual sets on tie-heavy inputs up to 200\,000 points.
+
+\section{The serial numbers}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Medians of ten repetitions. Ratio is brute-force time divided by
+\code{MAXIMA2} time. ``Maxima'' is the size of the output at $10^5$ points and
+the fraction is maxima$/N$.}
+\label{tab:serial}
+\begin{tabular}{rrrrrrrr}
+\toprule
+$d$ & \multicolumn{3}{c}{$N = 10\,000$} & \multicolumn{3}{c}{$N = 100\,000$} & maxima \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+ & MAXIMA2 & brute force & ratio & MAXIMA2 & brute force & ratio & (100k) \\
+ & (ms) & (ms) & & (ms) & (ms) & & \\
+\midrule
+ 5 &  4.03 &  30.4 &  7.5 &  42.3 &     689 & 16.3 &    847 (0.8\,\%) \\
+ 6 &  6.43 &  54.6 &  8.5 &  72.6 &  1\,716 & 23.6 & 2\,251 (2.3\,\%) \\
+ 7 & 10.11 &  95.3 &  9.4 & 129.3 &  3\,665 & 28.3 & 5\,218 (5.2\,\%) \\
+ 8 & 15.91 & 174.1 & 10.9 & 214.2 &  5\,829 & 27.2 & 8\,970 (9.0\,\%) \\
+ 9 & 22.57 & 238.1 & 10.5 & 347.4 &  9\,740 & 28.0 & 16\,083 (16.1\,\%) \\
+10 & 28.64 & 287.2 & 10.0 & 525.9 & 14\,753 & 28.1 & 25\,921 (25.9\,\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{serial_runtime.png}
+\caption{Runtime against $N$ for every dimension, median of ten repetitions
+with the range from fastest to slowest shaded. The $10^6$ point is
+\code{MAXIMA2} only, from the large-input runs.}
+\label{fig:serialruntime}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{serial_speedup.png}
+\caption{Left: brute force over \code{MAXIMA2} against $N$. Right: the same
+ratio against the share of points that are maximal, at $10^4$ and $10^5$
+points.}
+\label{fig:serialspeedup}
+\end{figure}
+
+The baseline is a loop that stops comparing a point at its first dominator.
+When almost every point is dominated, as in 5D where 0.8\,\% survive, it finds a
+dominator early and does far less than $N^2d$ work; when a quarter of the points
+survive, as in 10D, it does much more. That is why the advantage of
+\code{MAXIMA2} at $10^5$ points grows from 16$\times$ in 5D to about 28$\times$
+from 7D on (Figure~\ref{fig:serialspeedup}). From 7D the ratio levels off,
+because \code{MAXIMA2} itself pays for the growing output in its merges.
+
+Per point, \code{MAXIMA2} costs 0.27, 0.40 and 0.42\,$\mu$s at $10^3$, $10^4$
+and $10^5$ points in 5D, and 0.97, 2.86 and 5.26\,$\mu$s in 10D. Neither is
+flat; the 5D cost rises slowly and the 10D cost clearly. In the old notes I
+called the 5D figure flat, which the numbers did not support then either.
+
+At small sizes there is no result to report. At 50 points brute force is
+faster in five of six dimensions (ratio 0.69--0.99), at 100 points
+\code{MAXIMA2} is ahead except in 5D, and the repetitions of a 50-point run
+spread over a factor of five (fastest to slowest). A crossover below 500 points
+is inside the noise.
+
+\section{How large the output is, and how much one dataset matters}
+
+For independent points with continuous coordinates the expected number of
+maxima is known exactly: $A_1(n)=1$ and $A_k(n)=\sum_{i\le n}A_{k-1}(i)/i$.
+That gives a check on the data that costs nothing.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{output_size.png}
+\caption{Left: number of maxima of the benchmark datasets (markers) and the
+expectation (lines). Right: measured over expected.}
+\label{fig:output}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{dataset_variance.png}
+\caption{\code{MAXIMA2} on ten freshly generated datasets per configuration.
+Left: runtime of each dataset relative to the mean over datasets, with the
+range of its five repetitions. Right: its number of maxima relative to the
+expectation.}
+\label{fig:variance}
+\end{figure}
+
+The datasets follow the expectation (Figure~\ref{fig:output}): at $10^5$ and
+$10^6$ points every dimension is within $-11\,\%$ and $+3\,\%$ of it. The one
+outlier is 5D at $10^4$ points with 535 maxima against 426 expected. Ten fresh
+5D datasets of that size have $444\pm34$ maxima, so this particular file is
+about $2.7$ standard deviations high: an unusual draw, not an error.
+
+The more useful finding is in Figure~\ref{fig:variance}. Between datasets, the
+number of maxima varies by 3--15\,\% (coefficient of variation), the runtime by
+only 0.8--3.7\,\%. In 5D at $10^4$ points the runtime differs by 3.7\,\% between
+datasets, and the repetitions on one dataset spread by a similar amount. So an
+error bar from repetitions alone does not cover the question ``would another
+random dataset of this size give the same time?'' --- for small inputs it is
+about half the story. Every serial result above rests on one dataset per size,
+and I give it to the nearest few percent, not more.
+
+\section{A million points, and memory}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{$N=10^6$ (\code{Test7}), median of five repetitions; $p$ is fitted
+between $10^5$ and $10^6$ points with the same program. Peak is the process
+high-water mark including the input; ``added'' is what the run added on top of
+the loaded set.}
+\label{tab:million}
+\begin{tabular}{rrrrrrr}
+\toprule
+$d$ & time (ms) & $p$ & peak (MB) & added (MB) & bytes/point & maxima \\
+\midrule
+ 5 &    476 & 1.06 & 177.8 & 107.2 & 112.4 &  1\,766 \\
+ 6 &    808 & 1.06 & 177.8 & 107.2 & 112.4 &  5\,671 \\
+ 7 & 1\,421 & 1.05 & 208.3 & 122.5 & 128.4 & 13\,120 \\
+ 8 & 2\,543 & 1.08 & 208.3 & 122.5 & 128.4 & 31\,371 \\
+ 9 & 4\,466 & 1.11 & 239.6 & 138.1 & 144.8 & 58\,565 \\
+10 & 7\,454 & 1.15 & 239.6 & 138.1 & 144.9 & 99\,079 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{memory.png}
+\caption{Left: peak resident memory against $N$. Right: memory added by one run,
+per point, against the allocation model.}
+\label{fig:memory}
+\end{figure}
+
+The memory a run adds is linear in $N$ and matches what the code allocates to
+within one byte per point. The working copy costs one \code{Item} (a 24-byte
+vector header) plus its $d$ doubles rounded up to the 16-byte allocation
+quantum, and the workspace one empty \code{Item} and two double keys:
+$24 + 48 + 24 + 16 = 112$ bytes per point in 5D and 6D, 128 in 7D and 8D, 144 in
+9D and 10D (Figure~\ref{fig:memory}). The old code needed no workspace and
+added 72--104 bytes per point; the stable partitions and merges cost 40 bytes
+per point more.
+
+In the old notes I wrote that for the MPI programs ``the same figure applies per
+rank to its $N/P$ share''. That was wrong: rank 0 reads the whole input, so it
+holds all $N$ points plus a flat send buffer of $N\cdot d$ doubles, and only the
+other ranks hold a share. The distributed \code{MAXIMA2} also sorts a copy on
+rank 0. Memory per rank is therefore not what limits a run on one node; rank 0
+is.
+
+The brute-force baseline cannot run a million points in reasonable time. Scaling
+its 10D time from $10^4$ to $10^5$ points once more gives about 760\,s, or 13
+minutes, about $1.0\times10^2$ times the 7.45\,s of \code{MAXIMA2}. That is an
+extrapolation and labelled as one. (The old notes said ``$2\times10^2$''; with
+the numbers then, it was $1.2\times10^2$.)
+
+\section{What happens when nothing can be pruned}
+\label{sec:worstcase}
+
+Every dataset so far is uniformly random. The opposite endpoint is an
+antichain, where no point dominates another and every point is maximal. To
+build one, draw $d-1$ integers uniformly from $[0,10^6]$, sort them, and take
+the $d$ gaps between consecutive values, with 0 and $10^6$ as the two ends, as
+the coordinates. Every point then has coordinate sum exactly $10^6$. A point
+that dominated another would need a strictly larger sum, so domination is
+impossible by construction. \code{worst\_case\_benchmark} refuses to write a row
+unless every point comes back.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Uniform data against the antichain, medians in milliseconds (five
+repetitions, three at $10^5$). Brute force stops at $10^4$ points.}
+\label{tab:antichain}
+\begin{tabular}{rrrrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{MAXIMA2, $N=10^4$} & \multicolumn{3}{c}{brute force, $N=10^4$} & \multicolumn{3}{c}{MAXIMA2, $N=10^5$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+$d$ & uniform & anti- & ratio & uniform & anti- & ratio & uniform & anti- & ratio \\
+ & & chain & & & chain & & & chain & \\
+\midrule
+ 5 &  4.0 & 20.2 & 5.0 &  30.4 & 439.7 & 14.5 &  42.3 &   421.5 & 10.0 \\
+ 6 &  6.4 & 28.7 & 4.5 &  54.6 & 448.4 &  8.2 &  72.6 &   735.6 & 10.1 \\
+ 7 & 10.1 & 34.2 & 3.4 &  95.3 & 460.6 &  4.8 & 129.3 &   998.7 &  7.7 \\
+ 8 & 15.9 & 37.3 & 2.3 & 174.1 & 468.3 &  2.7 & 214.2 & 1\,185.1 &  5.5 \\
+ 9 & 22.6 & 39.9 & 1.8 & 238.1 & 480.0 &  2.0 & 347.4 & 1\,309.1 &  3.8 \\
+10 & 28.6 & 41.7 & 1.5 & 287.2 & 478.7 &  1.7 & 525.9 & 1\,415.9 &  2.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{worst_case.png}
+\caption{Left and middle: antichain time over uniform time, for each algorithm.
+Right: both algorithms on both inputs at $10^4$ points.}
+\label{fig:worstcase}
+\end{figure}
+
+The penalty is largest where pruning helps most: \code{MAXIMA2} is 10$\times$
+slower on the antichain in 5D at $10^5$ points and 2.7$\times$ in 10D, because in
+10D uniform data is already a quarter maximal.
+
+Brute force becomes quadratic (fitted exponent 1.98--2.07) and needs
+440--480\,ms at $10^4$ points in every dimension. In the old notes I put the
+independence from $d$ down to vectorisation and memory streaming. That was not
+the reason. The dominance test returns at the first coordinate on which the
+candidate is smaller, and on an antichain that is usually the first or second
+coordinate, so the number of coordinates inspected per pair hardly depends on
+$d$.
+
+The algorithmic advantage survives the worst case: at $10^4$ points the
+baseline is 22$\times$ slower than \code{MAXIMA2} on the antichain in 5D and
+12$\times$ in 10D, against 7.5$\times$ and 10$\times$ on uniform data. Runtime
+depends on the distribution by up to an order of magnitude, which is worth
+saying whenever a single number is quoted.
+
+\section{Parallel brute force: the marry-go-round}
+
+The three older MPI programs distribute brute force: each rank finds the maxima
+of its share, and the shares are then compared with each other. I measured the
+marry-go-round from one to ten processes on the same machine as the sequential
+code.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_scaling.png}
+\caption{Marry-go-round. Top: speed-up over its own one-process run. Bottom:
+its wall time over the sequential \code{MAXIMA2} time. Median of three runs.}
+\label{fig:mpiscaling}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_phases.png}
+\caption{Marry-go-round on uniform data: wall time (top, with the sequential
+\code{MAXIMA2} for reference) and its composition (bottom), for the run with
+the median wall time out of five.}
+\label{fig:mpiphases}
+\end{figure}
+
+It never reaches one core of \code{MAXIMA2}. At ten processes it is still
+1.2--2.9 times slower (Figure~\ref{fig:mpiscaling}). Its speed-up over its own
+one-process run looks excellent --- 10.9 at ten processes in 10D at $10^5$
+points, an ``efficiency'' of 1.09 --- but that is superlinear by construction:
+each rank brute-forces $N/P$ points, so the local work falls as $(N/P)^2$. It
+measures the decomposition, not parallel efficiency, and the honest comparison
+is against the best sequential program.
+
+The phase breakdown (Figure~\ref{fig:mpiphases}) shows what stops it. In 10D
+at $10^5$ points the local brute force falls from 4.85\,s at two processes to
+0.52\,s at ten, while the cross-filter, where every rank compares its survivors
+with the other shares, only falls from 0.85\,s to 0.67\,s and is 49\,\% of the
+wall time at ten processes. Exchanging the data is cheap on one machine for this
+input (0.1--1.6\,\% of the wall time). Small problems are limited by
+synchronisation instead: in 5D at $10^4$ points and ten processes, exchange and
+barrier waits are 61\,\% of the wall time.
+
+\section{Distributed MAXIMA2}
+\label{sec:dc}
+
+The two new programs distribute the algorithm instead of the baseline. Both
+start like the sequential algorithm: rank 0 sorts the input by the last
+coordinate and cuts it into slabs of consecutive points, moving any cut that
+would separate equal values to the nearer edge of their group. A point of a
+higher slab is then strictly larger on the last coordinate than every point of
+a lower slab, so merging two slabs is exactly the merge step of \code{MAXIMA2}:
+the lower slab's maxima are filtered against the higher slab's on the other
+$d-1$ coordinates, with the library's \code{FILTER}. Every rank computes the
+maxima of its own slabs with the sequential \code{MAXIMA2}.
+
+\begin{itemize}
+  \item \textbf{A, merge tree} (\code{MPI\_Maxima2Tree}). One slab per rank,
+        combined in $\lceil\log_2P\rceil$ levels; at each level a rank receives
+        the maxima of the next block of slabs and filters its own against them.
+        Rank 0 ends with the result. Half of the active ranks drop out at every
+        level, and the last merge runs on rank 0 alone.
+  \item \textbf{B, one filter round} (\code{MPI\_Maxima2Slab}). One
+        \code{MPI\_Allgatherv} gives every rank the maxima of all slabs; every
+        rank then filters its own slab maxima against the maxima of all higher
+        slabs, independently. That is enough: a point is dominated only from a
+        higher slab, and if the dominating point is not itself a slab maximum,
+        a maximum of its slab dominates it and therefore the point as well. The
+        lowest slab has the most to filter against, so the input is cut into
+        $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$.
+\end{itemize}
+
+Both are checked beyond the test fixtures: with \code{--verify}, rank 0
+compares the whole result with a sequential computation. Over 612 runs ---
+every uniform dataset in 5D, 7D and 10D, tie-heavy inputs in one to five
+dimensions, antichains, one to ten processes --- both returned exactly the
+sequential result.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_maxima2_scaling.png}
+\caption{Wall time against $P$ for both distributed versions of \code{MAXIMA2},
+the marry-go-round, and the sequential \code{MAXIMA2}. Median of three runs,
+range shaded.}
+\label{fig:dcscaling}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_maxima2_speedup.png}
+\caption{Speed-up over the sequential \code{MAXIMA2}, the baseline a parallel
+program has to beat.}
+\label{fig:dcspeedup}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Distributed \code{MAXIMA2} against the sequential algorithm, wall time
+in milliseconds (median of three runs). Both versions and the sequential
+reference (median of five) were measured in one session. ``Best'' is the
+fastest process count up to ten; $S$ is sequential time over parallel time.
+The marry-go-round column comes from its own campaign earlier the same day.}
+\label{tab:dc}
+\begin{tabular}{lrrrrrr}
+\toprule
+configuration & sequential & A, best ($P$) & $S$ & B, best ($P$) & $S$ & marry-go-round, $P=10$ \\
+\midrule
+5D, $10^4$  &    4.8 &     2.4 (6) & 2.0 &     3.2 (4) & 1.5 &      6.7 \\
+5D, $10^5$  &   41.8 &    22.8 (7) & 1.8 &    24.2 (6) & 1.7 &     61.5 \\
+5D, $10^6$  &    471 &     259 (6) & 1.8 &     267 (6) & 1.8 &       -- \\
+10D, $10^4$ &   28.7 &    16.0 (8) & 1.8 &    13.0 (4) & 2.2 &     34.8 \\
+10D, $10^5$ &    525 &     208 (8) & 2.5 &     180 (8) & 2.9 &  1\,438 \\
+10D, $10^6$ & 7\,428 &  2\,393 (7) & 3.1 &  2\,380 (6) & 3.1 &       -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Both versions are faster than the sequential algorithm from two processes on
+for every input of $10^5$ points or more, and far faster than the parallel
+brute force: at ten processes in 10D at $10^5$ points, B needs 185\,ms against
+1\,438\,ms for the marry-go-round. At one process both are within 1\,\% of the
+sequential program in 10D, but 7--17\,\% slower in 5D from $10^5$ points on,
+because they sort and copy the input once more before calling it, and in 5D that
+is a large part of the work. The speed-up over the sequential \code{MAXIMA2} is modest --- at
+best 3.1, in 10D at $10^6$ points (Table~\ref{tab:dc}) --- and the best process
+count is six to eight, not ten. Three things explain most of it.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_maxima2_phases.png}
+\caption{Where the wall time of the distributed \code{MAXIMA2} goes at $10^6$
+points, run with the median wall time out of three.}
+\label{fig:dcphases}
+\end{figure}
+
+\paragraph{The sequential part on rank 0.} Sorting a million points takes
+91--98\,ms on rank 0, a fifth of the sequential \code{MAXIMA2} time in 5D, and
+rank 0 also builds the send buffer and scatters it. In 5D at $10^6$ points and
+ten processes, sort, scatter and buffer copies are 81--83\,\% of the wall time
+and the local \code{MAXIMA2} only 15\,\% (Figure~\ref{fig:dcphases}). The
+sort alone caps the 5D speed-up at about $471/95\approx5$ for any number of
+processes. A parallel sample sort would remove this term; it is the first thing
+I would change.
+
+\paragraph{The merge grows with $P$.} Cutting the input into more slabs
+produces more slab maxima that the merge later discards. In 10D at $10^6$
+points the slab maxima are 1.8 times the final output at four processes and 2.5
+times at ten for A (2.3 and 3.2 times for B, which uses twice as many slabs;
+Figure~\ref{fig:dcvolume}). At ten processes the filter is 58--59\,\% of the
+wall time in 10D. In A, the last level of the tree filters on rank 0 alone, so
+part of that is sequential again.
+
+\paragraph{The machine is not ten equal cores.} Four of the ten cores are
+performance cores and six are efficiency cores. Beyond four ranks, some ranks
+run on slower cores, and the run waits for the slowest. I have not verified how
+much of the flattening beyond six processes this explains; the local-work
+imbalance reported by the programs rises from 1.01--1.06 at four processes to
+1.02--1.25 at ten, which points the same way.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_maxima2_volume.png}
+\caption{Left: maxima of all slabs before the merge, relative to the final
+number of maxima. Right: points received during the merge, summed over ranks,
+relative to the final number of maxima. $10^6$ points.}
+\label{fig:dcvolume}
+\end{figure}
+
+\paragraph{A against B.} B is faster where the merge matters at moderate size
+(10D, $10^5$ points: 180 against 208\,ms), because its filtering runs on all
+ranks at once instead of on a shrinking tree. A is faster on small 5D inputs,
+where B's barrier and all-to-all exchange cost more than the merge saves. At
+$10^6$ points they are within 3\,\% of each other. The price of B is volume: every rank
+receives every slab maximum, so it moves 29 times the final output at ten
+processes in 10D (77 times in 5D), against 3 and 5 times for A. On one machine
+that exchange is below 4\,\% of the wall time; on a cluster, and on inputs with a
+large output, it would not be, and every rank would hold all slab maxima in
+memory.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{mpi_maxima2_worst_case.png}
+\caption{All three parallel programs on the antichain, where every point is
+maximal and survives every merge. Median of three runs.}
+\label{fig:dcworst}
+\end{figure}
+
+\paragraph{The worst case.} On the antichain every slab maximum survives, so the
+merge carries the whole input. Even there both versions beat the sequential
+\code{MAXIMA2} (Figure~\ref{fig:dcworst}): in 10D at $10^5$ points B needs
+420\,ms at eight processes against 1\,416\,ms sequentially (3.4$\times$), A
+728\,ms (1.9$\times$), and the marry-go-round 7\,941\,ms. In A, the merge
+filtering takes 612\,ms of that, most of it in the last level on rank 0; B spreads that work, which
+is exactly the difference the design was meant to make.
+
+\section{Corrections to the previous notes}
+\label{sec:corrections}
+
+\begin{itemize}
+  \item The implementation was $O(N\log^{d-1}N)$, not $O(N\log^{d-2}N)$; it now
+        is the latter (Section~\ref{sec:bound}).
+  \item ``Parity at $P\approx4$'' (5D) and ``$P\approx9$'' (10D, $10^4$) were
+        read off a curve that did not support them; by the stated method they
+        were about 2.7 and 38. On the current code and timers the marry-go-round
+        does not reach the sequential \code{MAXIMA2} at any $P\le10$, and the
+        question is now answered by measurement, not by extrapolation.
+  \item ``$2\times10^2$ times'' should have been $1.2\times10^2$; with the
+        current numbers it is $1.0\times10^2$, still an extrapolation.
+  \item The communication share was 1.1--3.9\,\%, not ``4--5\,\%'', and exchange
+        and barrier were 65\,\%, not 69\,\%, of the 5D run.
+  \item ``Two thirds at sixteen processes'' was an extrapolation that the data
+        put at 50--60\,\%; I no longer extrapolate beyond the measured range.
+  \item The 5D per-point cost was not flat.
+  \item The brute-force antichain time is independent of $d$ because of the
+        early exit, not because of vectorisation.
+  \item MPI memory per rank is not $N/P$ points: rank 0 holds everything.
+  \item The ``hardware factor 19.8'' between the cluster and the laptop mixed
+        the hardware with a different optimisation level (the old job script
+        compiled with \code{-O2}) and a different MPI library. It is not a
+        hardware factor, and the cluster data is now archived as old-code data.
+  \item The brute-force time at one process differed between the MPI programs
+        (15.1 against 36.0\,ms in 5D at $10^4$ points) because they held the
+        data in different layouts. All MPI programs now share one layout, and
+        one process of the marry-go-round matches the sequential brute force to
+        within 1.5\,\%.
+\end{itemize}
+
+\section{Odd things}
+\label{sec:odd}
+
+\paragraph{Sessions drift.} The brute-force code did not change between the
+October measurements and these, yet it is 9--16\,\% faster now on the same
+datasets. Whatever causes it (thermal state, background load, the operating
+system), it is larger than the difference between the old and the new
+\code{MAXIMA2}. So I do not compare CSVs from different sessions; the old-against-
+new comparison in Section~\ref{sec:bound} comes from runs interleaved in one
+session. The distributed \code{MAXIMA2} shows the same effect: its first
+campaign, divided by a sequential time from another session, gave a best speed-up
+of 2.6--2.7 at $10^6$ points in 10D; measured again with the sequential reference
+in the same session it is 3.1. That is why the sweep now times the sequential
+program itself.
+
+\paragraph{A phase split that was not rank 0's.} The first merge-tree campaign
+showed, in 5D at $10^6$ points and five processes only, a scatter of 62\,\%
+of the run with no sort and no filter at all, in all three repetitions. The MPI
+programs report the phases of the rank that finished last. In the tree, rank 4
+hands its slab maxima to rank 0 in the last step, and its \code{MPI\_Send} can
+return a moment after rank 0 has received them; it then counted as the slowest
+rank, and its ``scatter'' was in fact the time it waited for rank 0 to sort.
+The wall time was not affected. Since every rank's work ends up on rank 0, the
+tree now reports rank 0's own phases. Both versions were then measured again,
+interleaved as before, together with the sequential reference; the figures and
+Table~\ref{tab:dc} show that campaign.
+
+\paragraph{Small inputs.} Repetitions of a 50-point run spread over a factor of
+five, and the MPI programs cost about 4\,ms at ten processes whatever the input
+size, which is start-up of the communication, not computation. None of the
+small-$N$ points carries a conclusion.
+
+\section{What I still do not know}
+
+\begin{itemize}
+  \item How the distributed versions behave on the cluster, where the exchange
+        is a network transfer and all cores are equal. Both the sequential and
+        the parallel programs need to be measured there again, on the same
+        nodes, and the professors asked in particular how a run spread over
+        several nodes compares with the same number of processes on one
+        node.
+  \item How much of the flattening beyond four processes is the efficiency
+        cores. Pinning ranks, or the cluster, would answer it.
+  \item Whether the bound is tight. The measurements are consistent with it
+        and nothing more.
+  \item Whether B's replication of all slab maxima on every rank is affordable
+        at cluster scale for inputs with a large output.
+\end{itemize}
+
+\section{What I would do next, in order}
+
+\begin{enumerate}
+  \item Replace the sort on rank 0 by a parallel sample sort. It is the largest
+        sequential term in 5D and caps the speed-up below five.
+  \item Measure all programs on the cluster with the current code, on one node
+        and on up to eight nodes with up to 128 processes. The job scripts are
+        ready: every process count is run both packed onto as few nodes as
+        possible and spread over all nodes in the same allocation, so that the
+        difference between the two is the cost of the network.
+  \item Reduce the volume of B: a rank needs only the maxima of slabs above its
+        own, and a pre-filter with a few strong points would remove most of
+        them on uniform data before the exchange.
+  \item Add shared-memory parallelism inside each rank (the two recursive calls
+        of \code{MAXIMA2} and the independent calls of \code{FILTER}) and
+        compare it with more ranks.
+\end{enumerate}
+
+\section{What changed in the code}
+
+\begin{itemize}
+  \item \code{MAXIMA2} and \code{FILTER}: order kept by the second coordinate,
+        selection instead of sorting for the median, stable partitions, linear
+        merges, one shared workspace, size cut-offs, and the tie rule with the
+        reduction to $d-1$ coordinates.
+  \item Tests: 37 under CTest, among them tie-heavy inputs against brute force,
+        the four algorithm tests rebuilt with the cut-offs disabled so that the
+        deep recursion is exercised on small inputs, and the distributed
+        \code{MAXIMA2} with \code{--verify} on a fixture and on two tie-heavy
+        inputs at up to eight processes.
+  \item MPI: one loader and layout for all programs, end-to-end timing with
+        phases that add up, the two distributed versions of \code{MAXIMA2}, and
+        CSVs that are moved aside with a time stamp at the start of every
+        campaign instead of silently mixing two generations of runs.
+  \item Tools and scripts: \code{tie\_benchmark}, \code{tie\_dataset}, and a
+        sweep script for every figure. The distributed \code{MAXIMA2} sweep
+        also times the sequential program in the same session.
+  \item Cluster: SLURM job scripts in \code{jobs/} for the build and tests, the
+        sequential baselines, every MPI program on one node, and the
+        packed-against-spread comparison on several nodes, with
+        \code{CLUSTER.md} describing copying, submitting, downloading and
+        plotting.
+  \item Figures: all plotting scripts were replaced by one script per question,
+        driven by \code{plots/make\_figures.py}.
+\end{itemize}
+
+\section{Reproducing this}
+
+From the repository root, with MPI available:
+
+{\footnotesize
+\begin{verbatim}
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNDP_WARNINGS_AS_ERRORS=ON
+cmake --build build --parallel
+(cd build && ctest --output-on-failure)
+export FI_PROVIDER=tcp
+
+(cd build && ../scripts/serial_sweep.sh)
+scripts/worst_case_sweep.sh build/worst_case_benchmark plots/data/worst_case_all_maxima.csv
+python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_Marrygomethod \
+        --dataset-tool build/antichain_dataset --processes 8
+python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/MPI_Marrygomethod \
+        --dataset-tool build/antichain_dataset --processes 1 2 4 10 \
+        --dimensions 5 10 --points 10000 100000
+(cd build && ../scripts/mpi_timing_sweep.sh)
+(cd build && NP="1 2 3 4 5 6 7 8 9 10" ../scripts/mpi_marry_go.sh)
+(cd build && ../scripts/mpi_maxima2_sweep.sh)
+for v in tree slab; do
+  b=MPI_Maxima2Tree; [ $v = slab ] && b=MPI_Maxima2Slab
+  python3 scripts/worst_case_mpi_sweep.py --mpi-binary build/$b \
+        --dataset-tool build/antichain_dataset --algorithm mpi_maxima2_$v \
+        --scaling-output plots/data/worst_case_mpi_maxima2_${v}_scaling.csv \
+        --processes 1 2 4 8 10 --dimensions 5 10 --points 10000 100000
+done
+scripts/dataset_variance.sh build/large_benchmark
+scripts/tie_sweep.sh build/tie_benchmark
+python3 plots/make_figures.py
+\end{verbatim}
+}
+
+On the cluster the same measurements run as SLURM jobs, described in
+\code{CLUSTER.md}. The CSVs depend on the machine and are not tracked. The October cluster
+campaign and the CSVs of the previous code are kept under
+\code{results/archive\_old\_code/} and \code{plots/data/archive\_old\_code/} for
+reference.
+
+\end{document}

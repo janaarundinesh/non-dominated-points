@@ -1,56 +1,34 @@
-#include <iostream>
-#include <fstream>
-#include <vector>
+// Ring (round-robin) method for the maxima problem.
+//
+// Every process computes the maxima of its share of the data, then tokens of
+// candidate points travel once around the ring. A point that survives every
+// process is a maximum of the whole set.
+//
+// Usage: MPI_Ringmethod <dataset_file>
+//
+// Prints one summary line in the common format of the MPI programs and appends
+// the run to ../results/mpi_ring_benchmark.csv.
+
 #include <cstdint>
+#include <iostream>
+#include <optional>
+#include <utility>
+#include <vector>
+
 #include <mpi.h>
 
 #include "brute_force_maxima.hpp"
+#include "dataset.hpp"
 #include "dominance.hpp"
+#include "mpi_benchmark.hpp"
+#include "mpi_items.hpp"
+#include "point_set.hpp"
 
+namespace {
 
-std::vector<double> FlattenItems(
-    const std::vector<Item>& items,
-    size_t dimensions)
-{
-    std::vector<double> data(
-        items.size() * dimensions
-    );
+const char* const kSummaryFile = "../results/mpi_ring_benchmark.csv";
 
-    for (size_t i = 0; i < items.size(); ++i)
-    {
-        for (size_t j = 0; j < dimensions; ++j)
-        {
-            data[i * dimensions + j] =
-                items[i].coords[j];
-        }
-    }
-
-    return data;
-}
-
-
-
-std::vector<Item> UnflattenItems(
-    const std::vector<double>& data,
-    size_t number_of_items,
-    size_t dimensions)
-{
-    std::vector<Item> items(number_of_items);
-
-    for (size_t i = 0; i < number_of_items; ++i)
-    {
-        items[i].coords.resize(dimensions);
-
-        for (size_t j = 0; j < dimensions; ++j)
-        {
-            items[i].coords[j] =
-                data[i * dimensions + j];
-        }
-    }
-
-    return items;
-}
-
+// Removes the points of `local` that `incoming` dominates and vice versa.
 void CrossFilter(
     std::vector<Item>& local,
     std::vector<Item>& incoming,
@@ -101,19 +79,19 @@ void CrossFilter(
     incoming = std::move(surviving_incoming);
 }
 
+} // namespace
 
 int main(int argc, char** argv)
 {
-    int rank;
-    int size;
-
     MPI_Init(&argc, &argv);
 
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &size);
+    int rank = 0;
+    int world = 0;
 
-    uint64_t dimensions = 0;
-    uint64_t num_points = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &world);
+
+    const size_t world_size = static_cast<size_t>(world);
 
     uint64_t info[2] = {0, 0};
 
@@ -121,76 +99,57 @@ int main(int argc, char** argv)
 
     if (rank == 0)
     {
-        std::string filename = "../../DataSets/10D_Data/Test6.txt";
-
-        std::ifstream file(filename);
-
-        if (!file)
+        if (argc < 2)
         {
-            std::cerr << "Could not open dataset: " << filename << std::endl;
+            std::cerr << "Usage: " << argv[0] << " <dataset_file>" << std::endl;
 
             MPI_Abort(MPI_COMM_WORLD, 1);
         }
 
-        file >> dimensions >> num_points;
+        // The shared loader rejects a missing file, a truncated file and
+        // inconsistent points, instead of scattering zeros.
+        const std::optional<PointSet> set = LoadPointSet(argv[1]);
 
-        all_data.resize(num_points * dimensions);
-
-        for (uint64_t i = 0; i < num_points; ++i)
+        if (!set)
         {
-            for (uint64_t j = 0; j < dimensions; ++j)
-            {
-                file >> all_data[
-                    i * dimensions + j
-                ];
-            }
+            // LoadPointSet has already explained the problem on stderr.
+            MPI_Abort(MPI_COMM_WORLD, 1);
         }
 
-        file.close();
+        info[0] = static_cast<uint64_t>(set->dimensions);
+        info[1] = static_cast<uint64_t>(set->points.size());
 
-        info[0] = dimensions;
-        info[1] = num_points;
+        all_data = FlattenItems(set->points, set->dimensions);
     }
 
     MPI_Bcast(info, 2, MPI_UINT64_T, 0, MPI_COMM_WORLD);
 
-    dimensions = info[0];
-    num_points = info[1];
-
+    const size_t dimensions = static_cast<size_t>(info[0]);
+    const size_t num_points = static_cast<size_t>(info[1]);
 
     // ========================================================
     // Calculate how many points each process gets
     // ========================================================
 
-    uint64_t base_points = num_points / size;
+    const size_t base_points = num_points / world_size;
+    const size_t remainder = num_points % world_size;
 
-    uint64_t remainder = num_points % size;
-
-    uint64_t local_points = base_points;
-
-    if (static_cast<uint64_t>(rank) < remainder)
-    {
-        local_points++;
-    }
-
+    const size_t local_points =
+        base_points + (static_cast<size_t>(rank) < remainder ? 1 : 0);
 
     // ========================================================
     // Prepare send counts and displacements
     // ========================================================
 
-    std::vector<int> send_counts(size); // Number of values from the data to send to each process
-    std::vector<int> displacements(size); // Starting index in the all_data array for each process
+    std::vector<int> send_counts(world_size); // Number of values to send to each process
+    std::vector<int> displacements(world_size); // Starting index in all_data for each process
 
-    uint64_t current_offset = 0;
+    size_t current_offset = 0;
 
-    for (int p = 0; p < size; ++p)
+    for (size_t p = 0; p < world_size; ++p)
     {
-        uint64_t points_for_process = base_points;
-
-        if (static_cast<uint64_t>(p) < remainder)
-        {
-            points_for_process++;
-        }
+        const size_t points_for_process =
+            base_points + (p < remainder ? 1 : 0);
 
         send_counts[p] = static_cast<int>(points_for_process * dimensions);
 
@@ -200,6 +159,12 @@ int main(int argc, char** argv)
     }
 
     std::vector<double> local_data(local_points * dimensions);
+
+    PhaseTimes times;
+
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    const double start_time = MPI_Wtime();
 
     MPI_Scatterv(
         all_data.data(),
@@ -215,34 +180,36 @@ int main(int argc, char** argv)
         MPI_COMM_WORLD
     );
 
-    std::vector<Item> local_items =
-        UnflattenItems(
-            local_data,
-            local_points,
-            dimensions
-        );
+    times.scatter = MPI_Wtime() - start_time;
 
+    const double local_start = MPI_Wtime();
+
+    std::vector<Item> local_items =
+        UnflattenItems(local_data, local_points, dimensions);
 
     std::vector<Item> local_maxima = BruteForceMaxima(local_items, dimensions);
 
+    times.local = MPI_Wtime() - local_start;
 
     // ========================================================
     // ROUND-ROBIN RING
     // ========================================================
 
-    int next_rank = (rank + 1) % size;
-    int prev_rank = (rank - 1 + size) % size;
+    const int next_rank = (rank + 1) % world;
+    const int prev_rank = (rank - 1 + world) % world;
 
     std::vector<Item> outgoing = local_maxima;
 
-    for (int hop = 0; hop < size - 1; ++hop)
+    for (int hop = 0; hop < world - 1; ++hop)
     {
         // ----------------------------------------------------
         // Exchange sizes first
         // ----------------------------------------------------
 
-        int send_count = static_cast<int>(outgoing.size());
+        const int send_count = static_cast<int>(outgoing.size());
         int recv_count = 0;
+
+        const double count_start = MPI_Wtime();
 
         MPI_Sendrecv(
             &send_count, 1, MPI_INT, next_rank, 0,
@@ -250,12 +217,19 @@ int main(int argc, char** argv)
             MPI_COMM_WORLD, MPI_STATUS_IGNORE
         );
 
+        times.communication += MPI_Wtime() - count_start;
+
         // ----------------------------------------------------
         // Exchange the actual token data
         // ----------------------------------------------------
 
-        std::vector<double> send_data = FlattenItems(outgoing, dimensions);
-        std::vector<double> recv_data(static_cast<size_t>(recv_count) * dimensions);
+        const std::vector<double> send_data = FlattenItems(outgoing, dimensions);
+
+        std::vector<double> recv_data(
+            static_cast<size_t>(recv_count) * dimensions
+        );
+
+        const double data_start = MPI_Wtime();
 
         MPI_Sendrecv(
             send_data.data(),
@@ -269,23 +243,35 @@ int main(int argc, char** argv)
             MPI_COMM_WORLD, MPI_STATUS_IGNORE
         );
 
-        std::vector<Item> incoming = UnflattenItems(recv_data, recv_count, dimensions);
+        times.communication += MPI_Wtime() - data_start;
+
+        std::vector<Item> incoming = UnflattenItems(
+            recv_data,
+            static_cast<size_t>(recv_count),
+            dimensions
+        );
 
         // ----------------------------------------------------
         // Decide both directions of domination in one pass,
         // then relay whatever survived incoming onward
         // ----------------------------------------------------
 
+        const double cross_start = MPI_Wtime();
+
         CrossFilter(local_maxima, incoming, dimensions);
 
-        outgoing = incoming;
+        times.cross += MPI_Wtime() - cross_start;
+
+        outgoing = std::move(incoming);
     }
 
-    int local_count = static_cast<int>(local_maxima.size());
-    std::vector<double> local_flat = FlattenItems(local_maxima, dimensions);
-    int local_value_count = static_cast<int>(local_flat.size());
+    const double gather_start = MPI_Wtime();
 
-    std::vector<int> gather_counts(size);
+    std::vector<double> local_flat = FlattenItems(local_maxima, dimensions);
+
+    const int local_value_count = static_cast<int>(local_flat.size());
+
+    std::vector<int> gather_counts(world_size);
 
     MPI_Gather(
         &local_value_count, 1, MPI_INT,
@@ -293,23 +279,23 @@ int main(int argc, char** argv)
         0, MPI_COMM_WORLD
     );
 
-    std::vector<int> gather_displacements(size);
+    std::vector<int> gather_displacements(world_size);
     std::vector<double> gathered_data;
 
     if (rank == 0)
     {
         gather_displacements[0] = 0;
 
-        for (int p = 1; p < size; ++p)
+        for (size_t p = 1; p < world_size; ++p)
         {
             gather_displacements[p] =
                 gather_displacements[p - 1] + gather_counts[p - 1];
         }
 
-        int total_values =
-            gather_displacements[size - 1] + gather_counts[size - 1];
-
-        gathered_data.resize(total_values);
+        gathered_data.resize(
+            static_cast<size_t>(gather_displacements[world_size - 1]) +
+            static_cast<size_t>(gather_counts[world_size - 1])
+        );
     }
 
     MPI_Gatherv(
@@ -323,15 +309,32 @@ int main(int argc, char** argv)
         0, MPI_COMM_WORLD
     );
 
+    const double end_time = MPI_Wtime();
+
+    times.gather = end_time - gather_start;
+    times.total = end_time - start_time;
+
+    const PhaseTimes critical = CriticalRankTimes(times, rank, world);
+
+    const double imbalance = ImbalanceRatio(times.local, world);
+
     if (rank == 0)
     {
-        uint64_t total_maxima_points = static_cast<uint64_t>(gathered_data.size()) / dimensions;
+        const size_t total_maxima_points = gathered_data.size() / dimensions;
 
-        std::cout << "\nNumber of processes: " << size << std::endl;
+        std::cout << "\nNumber of processes: " << world << std::endl;
 
         std::cout << "\nInitial number of points: " << num_points << std::endl;
 
         std::cout << "\nFinal maxima: " << total_maxima_points << std::endl;
+
+        PrintRunSummary(
+            dimensions, num_points, world, critical, imbalance,
+            total_maxima_points);
+
+        AppendSummaryRow(
+            kSummaryFile, dimensions, num_points, world, critical.total,
+            total_maxima_points);
     }
 
     MPI_Finalize();
