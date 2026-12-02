@@ -13,9 +13,35 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #include <mpi.h>
+
+// MPI counts and displacements are int, and every buffer the programs move
+// holds at most num_points * dimensions doubles. Larger inputs would wrap those
+// counts negative inside the collectives, so the run stops here with a message
+// instead. Collective in effect: every rank evaluates the same condition after
+// the shape has been broadcast, and rank 0 explains it.
+inline void RequireIntCounts(uint64_t dimensions, uint64_t num_points, int rank)
+{
+    const uint64_t limit =
+        static_cast<uint64_t>(std::numeric_limits<int>::max());
+
+    if (dimensions == 0 || num_points <= limit / dimensions)
+    {
+        return;
+    }
+
+    if (rank == 0)
+    {
+        std::cerr << "Dataset too large for MPI int counts: " << num_points
+                  << " points x " << dimensions << " dimensions exceeds "
+                  << limit << " values" << std::endl;
+    }
+
+    MPI_Abort(MPI_COMM_WORLD, 1);
+}
 
 struct PhaseTimes {
     double total = 0.0;

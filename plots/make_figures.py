@@ -10,6 +10,7 @@ measures them by default.
 """
 
 import fig_algorithms
+import fig_comparison
 import fig_complexity
 import fig_memory
 import fig_mpi
@@ -23,7 +24,7 @@ import fig_worst_case
 def main():
     skipped = []
 
-    for module in (fig_algorithms, fig_serial, fig_complexity, fig_output, fig_memory, fig_worst_case, fig_ties, fig_mpi, fig_mpi_maxima2):
+    for module in (fig_algorithms, fig_serial, fig_complexity, fig_output, fig_memory, fig_worst_case, fig_ties, fig_mpi, fig_mpi_maxima2, fig_comparison):
         try:
             module.main()
         except SystemExit as missing:

@@ -1,0 +1,459 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{hyperref}
+
+\graphicspath{{plots/figures/}}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\emergencystretch}{3em}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue!50!black}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\MAXIMA}{\textsc{Maxima2}}
+\newcommand{\FILTER}{\textsc{Filter}}
+
+\title{\bfseries Five ways to find the maxima of a point set\\
+\large Sequential brute force, sequential \MAXIMA, the marry-go-round and
+two distributed versions of \MAXIMA, measured on the same inputs}
+\author{Arun Dinesh Jana}
+\date{2 December 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Summary}
+
+Five programs compute the same thing, the maxima of a set of points: two on
+one core and three with MPI.
+
+\begin{itemize}
+  \item \textbf{Sequential brute force} compares every point with the others
+        until one dominates it.
+  \item \textbf{Sequential \MAXIMA} is the divide-and-conquer algorithm,
+        $O(N\log^{d-2}N)$.
+  \item \textbf{Marry-go-round} distributes brute force: every process finds the
+        maxima of its share, and the shares are then filtered against each other.
+  \item \textbf{\MAXIMA{} merge tree (A)} and \textbf{\MAXIMA{} slabs (B)}
+        distribute \MAXIMA{} itself: rank 0 sorts the input by the last
+        coordinate and cuts it into slabs, every process runs \MAXIMA{} on its
+        slabs, and the slab maxima are combined with \FILTER.
+\end{itemize}
+
+All five ran in one session on the same inputs. Figure~\ref{fig:time} is the
+comparison in one picture, and Table~\ref{tab:all} gives the numbers.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{comparison_time.png}
+\caption{Wall time of all five methods against the number of points, uniform
+data in 5D and 10D. The MPI programs run with $P=8$ processes on one machine.}
+\label{fig:time}
+\end{figure}
+
+The order is the same on every input from $10^5$ points on, from slowest to
+fastest: sequential brute force, the marry-go-round, sequential \MAXIMA, and
+the two distributed versions of \MAXIMA, which are close to each other.
+
+\begin{itemize}
+  \item The algorithm matters far more than the processes. \MAXIMA{} on one
+        core is 6 to 79 times faster than brute force on one core, and the gap
+        grows with $N$ and $d$. Eight processes of brute force do not close it.
+  \item The marry-go-round is 5 to 15 times faster than sequential brute force,
+        but slower than sequential \MAXIMA{} at every size and process count
+        measured: 1.2 times slower at $10^4$ points, 6.2 times slower in 10D at
+        $10^6$ points.
+  \item Both distributed versions of \MAXIMA{} beat sequential \MAXIMA{} at
+        every size: the tree by 1.7 to 1.8 times in 5D, the slab version by 1.3
+        to 1.7 times, and both by up to 3.2 to 3.3 times in 10D at $10^6$
+        points. More processes help only up to six or eight; at ten, both are
+        slower than at eight on every input.
+  \item Tree and slabs are within 5\,\% of each other on a million points. On
+        smaller inputs the tree wins in 5D and the slab version in 10D.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Median wall time in milliseconds. For the MPI programs, the time at
+$P=8$ and, in brackets, the best time over $P=1,2,4,6,8,10$ with the $P$ that
+gave it. The marry-go-round was run on $10^6$ points only at $P=8$ and 10.}
+\label{tab:all}
+\small
+\begin{tabular}{rrrrrrr}
+\toprule
+$d$ & $N$ & brute force & \MAXIMA & marry-go-round & tree (A) & slabs (B) \\
+\midrule
+ 5 & $10^4$ &      27.9 &    4.35 &  5.5 \,(5.2, $P$=6)   &  2.8 \,(2.5, $P$=4)  &  4.3 \,(3.5, $P$=2) \\
+ 5 & $10^5$ &       648 &    39.1 &  63.7 \,(51.3, 10)    & 23.5 \,(22.7, 6)     & 26.1 \,(24.3, 6) \\
+ 5 & $10^6$ & 12\,626   &     456 &  1\,449 \,(1\,267, 10) & 268 \,(260, 6)       &  281 \,(269, 6) \\
+10 & $10^4$ &       285 &    28.8 &  36.3 \,(34.2, 10)    & 16.3 \,(16.2, 4)     & 14.1 \,(13.1, 4) \\
+10 & $10^5$ & 14\,599   &     535 &  1\,187 \,(996, 10)   &  208 \,(208, 8)      &  183 \,(183, 6) \\
+10 & $10^6$ & 594\,741  & 7\,495  & 53\,206 \,(46\,288, 10) & 2\,273 \,(2\,273, 8) & 2\,370 \,(2\,370, 8) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Sequential \MAXIMA{} time divided by each method's time: above 1 the
+method is faster than one core of \MAXIMA. MPI programs at their best $P$.}
+\label{tab:ratio}
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+$d$ & $N$ & brute force & marry-go-round & tree (A) & slabs (B) \\
+\midrule
+ 5 & $10^4$ & 0.16 & 0.84 & 1.73 & 1.26 \\
+ 5 & $10^5$ & 0.060 & 0.76 & 1.73 & 1.61 \\
+ 5 & $10^6$ & 0.036 & 0.36 & 1.76 & 1.69 \\
+10 & $10^4$ & 0.10 & 0.84 & 1.77 & 2.19 \\
+10 & $10^5$ & 0.037 & 0.54 & 2.57 & 2.92 \\
+10 & $10^6$ & 0.013 & 0.16 & 3.30 & 3.16 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{How this was measured}
+\label{sec:setup}
+
+\begin{itemize}
+  \item \textbf{Machine.} One laptop: Apple M4, four performance and six
+        efficiency cores, Apple clang 21 with \code{-O3}, MPICH 5.0.1. On macOS,
+        MPICH needs \code{FI\_PROVIDER=tcp}, so messages between processes on
+        the same machine go through the TCP loopback rather than shared memory.
+  \item \textbf{Inputs.} The uniform datasets \code{Test5}--\code{Test7}
+        ($10^4$, $10^5$, $10^6$ points) in 5D and 10D. All five programs return
+        the same number of maxima on each input: 535, 847 and 1\,766 in 5D;
+        5\,233, 25\,921 and 99\,079 in 10D.
+  \item \textbf{One session.} The same binary can run 10\,\% faster or slower
+        in another session. So every number in this report comes from one run of
+        \code{scripts/comparison\_sweep.sh}, which measures all five programs
+        back to back, and no ratio mixes sessions.
+  \item \textbf{Repetitions.} The median of three runs, except on $10^6$ points
+        for the two quadratic methods. There sequential brute force ran once
+        (one run in 10D takes ten minutes), and the marry-go-round ran once at
+        $P=8$ and at $P=10$. Of the 106 configurations run three times, 86 had
+        their slowest run within 3\,\% of the median. The rest are mostly single
+        slow runs, which the median ignores; the largest was one run of A
+        (5D, $10^4$ points, six processes) that took 17.8\,ms instead of 2.6\,ms.
+  \item \textbf{What the timers cover.} The sequential times cover the
+        computation, not reading the file. The MPI times run from a barrier
+        after rank 0 has read the file until rank 0 holds the result. They
+        include the scatter, the gather and, for A and B, the sort on rank 0.
+        Each MPI program also splits its time into phases that add up to the
+        total; ``buffer copies'' is the time spent packing points into and out
+        of message buffers.
+\end{itemize}
+
+\section{Method by method}
+
+\subsection{Sequential brute force: the number of maxima makes it slow}
+
+Brute force checks each point against the others and stops at the first
+point that dominates it. A point that is \emph{not} a maximum usually finds a
+dominator quickly. A point that \emph{is} a maximum has to be compared with
+all $N$ points. So the cost is close to $N$ times the number of maxima $M$, not
+$N^2$, and Figure~\ref{fig:work} confirms it. One line, 5.8\,ns per pair of a
+point and a maximum, passes through all six measurements across both
+dimensions and four orders of magnitude.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.62\linewidth]{comparison_work.png}
+\caption{Sequential brute force against $N$ times the number of maxima. One
+constant fits every input in both dimensions.}
+\label{fig:work}
+\end{figure}
+
+This explains both of its weaknesses. In 10D a far larger share of the points
+is maximal than in 5D (25.9\,\% against 0.8\,\% at $10^5$ points), so the same
+$N$ costs much more: 14.6\,s against 0.65\,s at $10^5$ points. And $M$ grows
+with $N$, so the time grows faster than linearly: ten times more points cost 19
+times more in 5D (from $10^5$ to $10^6$) and 41 times more in 10D. A million
+points in 10D take almost ten minutes. On an input where every point is
+maximal (an antichain) $M=N$, and the method is fully quadratic (the
+worst-case figure in the thesis report).
+
+\subsection{Sequential \MAXIMA: the better algorithm}
+
+\MAXIMA{} never compares all pairs. It halves the input by the last
+coordinate, solves both halves, and combines them with \FILTER, which removes
+the points of the lower half dominated by the upper half on the other $d-1$
+coordinates. It recurses on its own instead of comparing pairs. The cost is
+$O(N\log^{d-2}N)$, independent of how many points are maximal, apart from the
+smaller sub-problems that pruning leaves.
+
+The advantage over brute force grows with the input: 6.4, 16.6 and 27.7 times
+in 5D, and 9.9, 27.3 and 79.4 times in 10D, from $10^4$ to $10^6$ points. It
+grows with the dimension too, because $M$ grows with $d$ and brute force pays
+for every maximum.
+
+Its own weakness is the dimension. The bound has a factor $\log^{d-2}N$, and a
+million points take 0.46\,s in 5D but 7.5\,s in 10D. Earlier measurements
+(\code{complexity.png}) fit its growth over $N=10^3\ldots10^5$ with an exponent
+of 1.10 in 5D and 1.37 in 10D. It runs on one core, which is where the two
+distributed versions come in.
+
+\subsection{Marry-go-round: fast against brute force, slow against \MAXIMA}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{comparison_scaling.png}
+\caption{Wall time of the three MPI programs against the number of
+processes, with both sequential programs as horizontal lines.}
+\label{fig:scaling}
+\end{figure}
+
+\paragraph{Why it beats brute force by more than $P$.} Its one-process run
+matches sequential brute force to within 3.4\,\% on every input (14.69
+against 14.60\,s in 10D, $10^5$ points), so the comparison is fair. At ten processes it is 14.8
+times faster than its own one-process run in 10D and 13.1 times in 5D, both at
+$10^5$ points. That is more than ten. This superlinear speed-up is a property
+of brute force, not of good parallelism. Each process runs brute force on
+$N/P$ points, and that costs about $(N/P)\cdot m$, where $m$ is the number of
+maxima of the share. A share of $N/P$ uniform points has fewer maxima than the
+whole input. So the local step shrinks faster than $1/P$: in 10D at $10^5$
+points, from 14.69\,s at one process to 0.40\,s at ten, 36 times less.
+
+\paragraph{Why it never beats \MAXIMA.} Figure~\ref{fig:phasesp} shows the
+answer in its left column.
+
+\begin{itemize}
+  \item \textbf{The local step is still brute force.} On $10^6$ points in 10D
+        each of eight processes runs brute force on 125\,000 points, and that
+        alone takes 41.0\,s of the 53.2\,s, 5.5 times longer than \MAXIMA{}
+        on all $10^6$ points on one core. Dividing a quadratic method by eight
+        does not make it competitive with an $O(N\log^{d-2}N)$ one.
+  \item \textbf{The cross-filter barely shrinks.} After the local step, the
+        survivors of all shares are compared pair by pair, with every point
+        compared against every point of the other half, without an early exit.
+        In 10D at $10^5$ points this takes 0.85\,s at two processes and still
+        0.49\,s at ten, where it is 49\,\% of the wall time. More shares also
+        mean more local maxima to compare: in 10D at $10^6$ points the
+        cross-filter alone takes 11.5\,s at eight processes and 11.3\,s at ten, more
+        than sequential \MAXIMA{} needs for the whole problem.
+  \item \textbf{On small inputs, synchronisation takes over.} The program
+        exchanges halves in $2P-2$ rounds with a barrier after each. In 5D at
+        $10^4$ points and ten processes, exchange and barrier waits are
+        4.1\,ms of 6.6\,ms (62\,\%), and the run is slower than at six
+        processes.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{comparison_phases_by_p.png}
+\caption{Where the wall time goes, against $P$. Left: the marry-go-round at
+$10^5$ points. Middle and right: the two distributed versions of \MAXIMA{} at
+$10^6$ points. Top 5D, bottom 10D.}
+\label{fig:phasesp}
+\end{figure}
+
+\subsection{\MAXIMA{} merge tree (A): faster than one core, limited by what is not parallel}
+
+Version A gives every process one slab, runs \MAXIMA{} on it, and merges the
+slab maxima pairwise up a binomial tree: at each level the lower slab's maxima
+are filtered against the higher slab's. It is 1.7 to 1.8 times faster than
+sequential \MAXIMA{} in 5D and up to 3.3 times in 10D. The middle column of
+Figure~\ref{fig:phasesp} shows what stops it, and the limit is different in
+the two dimensions.
+
+\paragraph{5D: the serial part.} The local \MAXIMA{} does scale, from 381\,ms
+at one process to 45\,ms at ten. Three other parts do not.
+\begin{itemize}
+  \item The \textbf{sort on rank 0} takes 91--95\,ms at every $P$, about a
+        fifth of the sequential \MAXIMA{} time.
+  \item \textbf{Buffer copies} take 39--51\,ms at every $P$.
+  \item The \textbf{scatter} grows with $P$, from 24\,ms at two processes to
+        91\,ms at ten. Rank 0 sends a slab to each process in turn, and here the
+        messages go through the TCP loopback (Section~\ref{sec:setup}), so more
+        receivers cost more time even though the total data is the same.
+\end{itemize}
+At ten processes these three take 225 of the 273\,ms (82\,\%). The sort and
+the copies alone, about 135\,ms, cap the speed-up at $456/135 \approx 3.4$
+whatever $P$ is (Amdahl's law), and the growing scatter brings the real
+optimum down to six processes and 1.76 times.
+
+\paragraph{10D: the merge grows with $P$.} The sort takes about the same
+95\,ms here, but that is only 1.3\,\% of the sequential time, because
+\MAXIMA{} itself is much more expensive in 10D. The limit is the
+merge. Cutting the input into more slabs creates more slab maxima that the
+merge later discards. In 10D at $10^6$ points the slabs together have
+99\,079 maxima at one process (the final answer), 177\,946 at four and
+247\,381 at ten. The filter time grows with them, from 0.60\,s at two processes
+to 1.45\,s at ten, where it is 59\,\% of the wall time. In the tree, the last
+merge runs on rank 0 alone, so part of that is sequential again. The optimum is
+eight processes (2.27\,s).
+
+\subsection{\MAXIMA{} slabs (B): the same limits, traded differently}
+
+Version B cuts the input into $2P$ slabs, gives process $r$ slabs $r$ and
+$2P-1-r$, and replaces the tree with one round. After one all-gather, every
+process holds all slab maxima and filters its own two slabs against all higher
+slabs at the same time. The right column of Figure~\ref{fig:phasesp} and
+Figure~\ref{fig:phases} show the trade.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{comparison_phases.png}
+\caption{Share of the wall time per phase at $P=8$, for every input; the
+number above each bar is its wall time.}
+\label{fig:phases}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{For B: the merge runs on all processes.} There is no last
+        merge on rank 0 alone. Where the merge matters and the input is not too
+        large, B wins: 10D at $10^5$ points, 183 against 208\,ms; 10D at $10^4$
+        points, 13.1 against 16.2\,ms.
+  \item \textbf{Against B: twice as many slabs.} Twice as many slabs produce
+        more slab maxima to filter: 293\,302 against 228\,706 at eight
+        processes in 10D at $10^6$ points. Even at one process B already runs a
+        filter (0.60\,s), because it cuts two slabs. On a million points the
+        extra filter work cancels the gain from parallel merging, and the two
+        are within 5\,\% of each other (2.37 against 2.27\,s at $P=8$).
+  \item \textbf{Against B: volume.} Every process receives every slab
+        maximum. In 10D at $10^6$ points and ten processes B moves 2.83 million
+        points, 28.5 times the final output, against 298\,290 (3.0 times) for
+        A; in 5D the ratio is 77 against 5.3 times. On one machine this is at
+        most 3.6\,\% of the wall time on $10^6$ points (on $10^4$ points it
+        is up to a fifth). Across a network it would not be, and
+        every process has to hold all slab maxima in memory.
+  \item \textbf{Against B on small inputs:} barrier, exchange and gather. In
+        5D at $10^4$ points they are 1.7 of 4.3\,ms at $P=8$, and B's best is at
+        two processes, 1.26 times faster than sequential, where A reaches 1.73
+        times.
+\end{itemize}
+
+In 5D, B has the same serial limit as A: the same sort, the same copies and a
+scatter that grows the same way.
+
+\section{Each method against the others}
+
+Table~\ref{tab:pairs} compares the methods pair by pair: which one wins, by how
+much at the best $P$, and the measured reason.
+
+\begin{table}[htbp]
+\centering
+\caption{Pairwise comparison. Factors are the slower time over the faster
+time, from the smallest to the largest input in Table~\ref{tab:all}, with the
+MPI programs at their best $P$.}
+\label{tab:pairs}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}p{1.8cm}>{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}p{7.6cm}}
+\toprule
+pair & faster & by & why \\
+\midrule
+brute force vs \MAXIMA & \MAXIMA & 6.4--79$\times$ &
+  brute force pays $N$ comparisons for every maximum
+  (Figure~\ref{fig:work}); \MAXIMA{} never compares all pairs. \\
+brute force vs marry-go-round & marry-go-round & 5.4--15$\times$ &
+  each share is brute-forced on $N/P$ points with fewer maxima: superlinear. \\
+marry-go-round vs \MAXIMA & \MAXIMA & 1.2--6.2$\times$ &
+  the local step is still brute force, and the cross-filter does not shrink
+  with $P$ (Figure~\ref{fig:phasesp}). \\
+\MAXIMA{} vs tree (A) & tree & 1.7--3.3$\times$ &
+  the local \MAXIMA{} scales; the sort and copies (5D) and the growing merge
+  (10D) do not. \\
+\MAXIMA{} vs slabs (B) & slabs & 1.3--3.2$\times$ &
+  as A; small inputs lose more to synchronisation. \\
+tree (A) vs slabs (B) & A in 5D, B in 10D & $\le$1.4$\times$ &
+  B merges in parallel but filters more slab maxima and, on $10^6$ points,
+  moves 10 to 14 times more data; there the two are within 5\,\%. \\
+marry-go-round vs A and B & A, B & 1.5--20$\times$ &
+  they distribute an $O(N\log^{d-2}N)$ algorithm, the marry-go-round a
+  quadratic one. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Things that happen and need explaining}
+
+\paragraph{Superlinear speed-up of the marry-go-round.} Up to 14.8 times
+faster at ten processes than at one. It is real, and it comes from brute force
+getting cheaper on smaller shares, not from efficient parallelism. Measured
+against the best sequential program it is a slowdown. A speed-up for this
+thesis should therefore always be quoted against sequential \MAXIMA.
+
+\paragraph{More processes become slower after six or eight.} Every MPI
+program has its optimum at $P\le8$ on every input except the marry-go-round,
+and at $P=10$ the distributed \MAXIMA{} is slower than at eight on every input.
+Three measured causes add up:
+\begin{itemize}
+  \item the merge work grows with the number of slabs;
+  \item the scatter grows with the number of receivers;
+  \item synchronisation costs more with more ranks.
+\end{itemize}
+A fourth cause is likely but unproven. The machine has four fast and six slow
+cores, so from five processes on some ranks run on slow cores and the run waits
+for them. The local work imbalance that the programs report, the slowest
+rank's local time over the mean, is 1.0 at two processes and up to 1.3 at ten.
+
+\paragraph{The scatter grows with $P$.} The data sent is the same at every
+$P$, yet in 5D at $10^6$ points the scatter takes 24\,ms at two processes and
+91\,ms at ten. Rank 0 sends to each process in turn, through the TCP loopback.
+This is a property of this machine's MPI setup and may look different on the
+cluster, which uses Open MPI with shared memory inside a node; the cluster runs
+will show it.
+
+\paragraph{The distributed \MAXIMA{} on one process is slower than the
+sequential one in 5D, not in 10D.} At one process A takes 526\,ms in 5D
+against 456\,ms sequentially (15\,\% more), but 7\,495\,ms in 10D, the same as
+sequential. The difference is the buffer copies, about 50\,ms. They matter
+next to a 5D run and disappear in a 10D one.
+
+\paragraph{The sort is a fixed cost.} Rank 0 sorts all $N$ points before
+anything is distributed: 89--101\,ms for $10^6$ points in both dimensions. In
+5D that is a fifth of the sequential time, in 10D only 1.3\,\% of it. This is why
+the speed-up is capped near 1.8 in 5D but reaches 3.3 in 10D, and why a
+parallel sort is the next improvement for 5D.
+
+\paragraph{On $10^4$ points parallelism barely pays.} The best gain is 2.2
+times (B, 10D) and in 5D at most 1.7 times. The whole run takes 3--30\,ms, and
+a scatter, a barrier or a message costs a noticeable fraction of that.
+
+\section{Limits of these measurements}
+
+\begin{itemize}
+  \item One laptop, ten cores, two kinds of core, and the TCP loopback for
+        messages. The cluster jobs in \code{jobs/} repeat these programs on one
+        node (up to 20 processes) and on eight nodes (up to 128 processes).
+  \item Uniform data only. On an antichain every point is maximal, and every
+        method changes: brute force becomes quadratic, the marry-go-round's
+        cross-filter carries the whole input, and the merge of A and B
+        carries every slab maximum. Earlier measurements on the antichain are
+        in the thesis report (\code{worst\_case.png},
+        \code{mpi\_maxima2\_worst\_case.png}).
+  \item One run instead of three for the quadratic methods on $10^6$ points.
+        On $10^5$ points the three runs of sequential brute force differed by
+        under 1\,\%, and those of the marry-go-round at $P=8$ and 10 by under
+        4\,\%.
+\end{itemize}
+
+\section{Reproducing this}
+
+From the repository root, with MPI available (one session, about 25 minutes):
+
+{\footnotesize
+\begin{verbatim}
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNDP_WARNINGS_AS_ERRORS=ON
+cmake --build build --parallel
+(cd build && ctest --output-on-failure)
+export FI_PROVIDER=tcp
+(cd build && ../scripts/comparison_sweep.sh)
+python3 plots/fig_comparison.py
+tectonic comparison_report.tex
+\end{verbatim}
+}
+
+The sweep writes its CSVs to \code{plots/data/comparison/}. The figure
+script draws the five figures of this report into \code{plots/figures/} and
+prints the summary the tables were taken from.
+
+\end{document}

@@ -124,6 +124,8 @@ int main(int argc, char** argv)
 
     MPI_Bcast(info, 2, MPI_UINT64_T, 0, MPI_COMM_WORLD);
 
+    RequireIntCounts(info[0], info[1], rank);
+
     const size_t dimensions = static_cast<size_t>(info[0]);
     const size_t num_points = static_cast<size_t>(info[1]);
 

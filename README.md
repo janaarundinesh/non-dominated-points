@@ -86,11 +86,13 @@ non-dominated-points/
 │   ├── fig_mpi.py             # mpi_scaling.png, mpi_phases.png, mpi_worst_case.png
 │   ├── fig_mpi_maxima2.py     # mpi_maxima2_*.png (the distributed MAXIMA2)
 │   ├── fig_cluster.py         # cluster_placement_*.png (one node against several)
+│   ├── fig_comparison.py      # comparison_*.png (all five methods on the same inputs)
 │   ├── data/                  # Measurement inputs for the figures (generated, not tracked)
 │   └── figures/               # Output plots
 │
 ├── results/                   # Benchmark CSVs (generated, not tracked)
 ├── tools/large_benchmark.cpp  # Million-point and peak-memory measurements
+├── tools/sequential_benchmark.cpp  # Either sequential algorithm on one dataset file
 ├── tools/worst_case_benchmark.cpp  # Antichain timings (every point maximal)
 ├── tools/antichain_dataset.cpp     # Writes the antichain as a dataset file for the MPI programs
 ├── tools/tie_benchmark.cpp    # Timings on tie-heavy inputs, both algorithms
@@ -101,6 +103,7 @@ non-dominated-points/
 ├── scripts/mpi_placement_sweep.sh # Packed against spread over nodes (multi-node jobs)
 ├── scripts/mpi_timing_sweep.sh   # Phase breakdown of the marry-go-round
 ├── scripts/mpi_maxima2_sweep.sh  # Both distributed MAXIMA2 versions over process counts
+├── scripts/comparison_sweep.sh   # All five methods on the same inputs, in one session
 ├── scripts/worst_case_sweep.sh   # Antichain sweep, both sequential algorithms
 ├── scripts/worst_case_mpi_sweep.py  # An MPI program on the antichain, per process count
 ├── scripts/tie_sweep.sh       # Tie-heavy inputs
@@ -108,7 +111,7 @@ non-dominated-points/
 ├── scripts/create_testcases.py   # Generates DataSets/ (5D-10D, Test1-Test7)
 ├── jobs/                      # SLURM job scripts for the cluster (see CLUSTER.md)
 ├── CLUSTER.md                 # Building, running and collecting results on the cluster
-├── review_report.pdf          # Benchmark notes and discussion (source: .tex)
+├── comparison_report.pdf      # The five methods compared, and why each is slow or fast (source: .tex)
 ├── Thesis_Report.pdf
 ├── CMakeLists.txt
 └── README.md
@@ -235,8 +238,12 @@ The figure scripts read the CSVs and never time anything themselves; `python3 pl
 | `mpi_maxima2_phases.png` | Where does their time go? |
 | `mpi_maxima2_volume.png` | How much does the merge have to handle as P grows? |
 | `mpi_maxima2_worst_case.png` | How do all three parallel programs behave on the antichain? |
+| `comparison_time.png` | How do all five methods compare on the same inputs, sequential and MPI at P = 8? |
+| `comparison_scaling.png` | How does each MPI program's time change with P, next to both sequential programs? |
+| `comparison_phases.png`, `comparison_phases_by_p.png` | What makes each MPI program slow: which phase grows, which does not shrink? |
+| `comparison_work.png` | Why is brute force slow: is its time proportional to N times the number of maxima? |
 
-The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The measurements and their discussion are in [review_report.pdf](review_report.pdf) (source: [review_report.tex](review_report.tex)).
+The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The comparison of all five methods, and the evidence for why each is slow or fast, is in [comparison_report.pdf](comparison_report.pdf) (source: [comparison_report.tex](comparison_report.tex)).
 
 ---
 
@@ -265,6 +272,7 @@ Relevant CMake options: `NDP_ENABLE_MPI` (default `ON`), `NDP_BUILD_TESTS` (defa
 | `Maxima_method`        | Benchmark suite for `MAXIMA2` over one dimension folder        |
 | `brute_force`          | Benchmark suite for the brute-force baseline                   |
 | `large_benchmark`      | Million-point and peak-memory measurement (one dataset/process) |
+| `sequential_benchmark` | Brute force or MAXIMA2 on one dataset file, for the comparison  |
 | `worst_case_benchmark` | Antichain timing for one algorithm and configuration            |
 | `antichain_dataset`    | Writes the antichain to a dataset file for the MPI programs     |
 | `tie_benchmark`        | Timing on tie-heavy inputs for one algorithm and configuration  |
@@ -311,6 +319,7 @@ for v in tree slab; do                                  # ... and on the anticha
 done
 scripts/dataset_variance.sh build/large_benchmark       # ten freshly generated datasets per size
 scripts/tie_sweep.sh build/tie_benchmark                # tie-heavy inputs
+(cd build && ../scripts/comparison_sweep.sh)            # all five methods, one session (~25 min)
 python3 plots/make_figures.py                           # every figure in plots/figures/
 ```
 
@@ -334,7 +343,7 @@ On macOS with MPICH, the default libfabric provider can hang in `MPI_Finalize` a
 
 ## Experimental Results
 
-Measured on one machine (Apple M4, 4 performance + 6 efficiency cores, Apple clang 21, `-O3 -DNDEBUG`, MPICH 5.0.1). The CSVs are generated rather than committed, because they depend on the machine and compiler; the figures are in [`plots/figures/`](plots/figures) and the full discussion, with every caveat, is in [review_report.pdf](review_report.pdf).
+Measured on one machine (Apple M4, 4 performance + 6 efficiency cores, Apple clang 21, `-O3 -DNDEBUG`, MPICH 5.0.1). The CSVs are generated rather than committed, because they depend on the machine and compiler; the figures are in [`plots/figures/`](plots/figures) and the comparison of all five methods, with every caveat, is in [comparison_report.pdf](comparison_report.pdf).
 
 ### Sequential
 
@@ -373,6 +382,18 @@ Median of ten repetitions, in milliseconds:
 
   On the antichain at eight processes, B is 3.4× faster than the sequential `MAXIMA2` in 10D at 10⁵ points, and 19× faster than the marry-go-round (`mpi_maxima2_*.png`).
 
+### All five methods on the same inputs
+
+One session, median wall time; the MPI programs at P = 8 (`comparison_time.png`):
+
+| Input | brute force | MAXIMA2 | marry-go-round | tree (A) | slabs (B) |
+|---|--:|--:|--:|--:|--:|
+| 5D, 10⁶ | 12.6 s | 456 ms | 1 449 ms | 268 ms | 281 ms |
+| 10D, 10⁵ | 14.6 s | 535 ms | 1 187 ms | 208 ms | 183 ms |
+| 10D, 10⁶ | 595 s | 7.49 s | 53.2 s | 2.27 s | 2.37 s |
+
+Brute force costs about 5.8 ns per pair of a point and a maximum, so it suffers wherever many points are maximal. The marry-go-round is still brute force on each share, and its cross-filter does not shrink with P. The distributed `MAXIMA2` is limited by the sort and buffer copies on rank 0 in 5D, and by merge work that grows with the number of slabs in 10D (`comparison_phases_by_p.png`, [comparison_report.pdf](comparison_report.pdf)).
+
 The October cluster results were made with the previous code and are kept in `results/archive_old_code/`. New cluster runs are prepared as job scripts; see [CLUSTER.md](CLUSTER.md).
 
 ---
@@ -385,7 +406,7 @@ The sequential algorithm reaches its bound; three distributed brute-force progra
 - **The volume of the slab version.** Every rank receives every slab maximum; a rank needs only those of the slabs above its own.
 - **Shared-memory parallelism** (OpenMP tasks for the two recursive calls of `MAXIMA2` and the independent sub-problems of `FILTER`) as a second level beside MPI.
 - **The cluster.** The archived cluster run (`results/archive_old_code/`) was made with the previous code. The job scripts in `jobs/` measure all programs again on one node, and compare one node with up to eight nodes at up to 128 processes ([CLUSTER.md](CLUSTER.md)).
-- **Central hypothesis to test**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale — that algorithmic efficiency compounds with parallelism rather than being made irrelevant by it. This means benchmarking both baselines *and* both parallel versions side by side on the same hardware.
+- **Central hypothesis**: that the parallel divide-and-conquer version outperforms the parallel brute-force version at scale, so that algorithmic efficiency compounds with parallelism rather than being made irrelevant by it. On one machine with up to ten processes it holds: both distributed `MAXIMA2` versions are 1.5–20× faster than the marry-go-round ([comparison_report.pdf](comparison_report.pdf)). The cluster runs test it at up to 128 processes.
 
 ---
 

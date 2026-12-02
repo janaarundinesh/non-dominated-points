@@ -9,5 +9,7 @@
 // lines of d coordinates.
 //
 // Returns std::nullopt and explains the reason on stderr when the file cannot
-// be opened, ends early, or describes an inconsistent point set.
+// be opened, has a header that is not two non-negative integers, ends early,
+// holds more values than the header declares, or describes an inconsistent
+// point set.
 std::optional<PointSet> LoadPointSet(const std::string& filename);
