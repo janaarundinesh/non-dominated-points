@@ -94,6 +94,11 @@ target_link_libraries(brute_force PRIVATE nondom)
 add_executable(large_benchmark tools/large_benchmark.cpp)
 target_link_libraries(large_benchmark PRIVATE nondom)
 
+# Either sequential algorithm on one dataset file, for the comparison of all
+# methods on identical inputs.
+add_executable(sequential_benchmark tools/sequential_benchmark.cpp)
+target_link_libraries(sequential_benchmark PRIVATE nondom)
+
 # Worst case for both algorithms: an antichain, where every point is maximal
 # and nothing can be pruned early.
 add_executable(worst_case_benchmark tools/worst_case_benchmark.cpp)

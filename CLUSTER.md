@@ -293,7 +293,7 @@ python3 plots/make_figures.py
 Both reports are LaTeX. With [Tectonic](https://tectonic-typesetting.github.io), which fetches missing packages by itself:
 
 ```bash
-tectonic -X compile review_report.tex                                   # review_report.pdf
+tectonic -X compile comparison_report.tex                               # comparison_report.pdf
 tectonic -X compile report.tex && mv report.pdf Thesis_Report.pdf      # Thesis_Report.pdf
 ```
 
