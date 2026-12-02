@@ -33,7 +33,6 @@ else:
 MAXIMA_CSV = RESULTS_DIR / "maxima_benchmark.csv"
 BRUTE_FORCE_CSV = RESULTS_DIR / "brute_force_benchmark.csv"
 MPI_SUMMARY_CSV = RESULTS_DIR / "mpi_marry_go_round_benchmark.csv"
-MPI_TIMING_CSV = DATA_DIR / "mpi_marry_go_round_timing.csv"
 LARGE_CSV = DATA_DIR / "memory_and_large_n.csv"
 ANTICHAIN_CSV = DATA_DIR / "worst_case_all_maxima.csv"
 ANTICHAIN_MPI_CSV = DATA_DIR / "worst_case_mpi_scaling.csv"
@@ -220,30 +219,6 @@ def load_mpi_summary():
         maxima=("num_non_dominated_points", "max"),
         repetitions=("ms", "size"),
     )
-
-
-def load_mpi_timing():
-    """For each (d, N, P), the repetition with the median wall time, in ms.
-
-    Taking one whole run instead of the median of each phase keeps the phases
-    adding up to the total.
-    """
-    require(MPI_TIMING_CSV)
-    frame = pd.read_csv(MPI_TIMING_CSV)
-    columns = ["total"] + [key for key, _ in PHASES]
-
-    for column in columns:
-        frame[column] = frame[column + "_s"] * 1000.0
-
-    def median_run(group):
-        ordered = group.sort_values("total")
-
-        return ordered.iloc[(len(ordered) - 1) // 2]
-
-    keys = ["dimensions", "num_points", "num_processes"]
-    runs = [median_run(group) for _, group in frame.groupby(keys)]
-
-    return pd.DataFrame(runs)[keys + columns].reset_index(drop=True)
 
 
 def load_antichain_mpi():

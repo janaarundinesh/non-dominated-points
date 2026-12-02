@@ -34,11 +34,11 @@
 
 namespace {
 
-// Summary file consumed by plots/fig_mpi.py, one row per run; the
+// Summary file consumed by plots/fig_mpi_dnc.py, one row per run; the
 // plotting script takes the median over repetitions.
 const char* const kSummaryFile = "../results/mpi_marry_go_round_benchmark.csv";
 
-// Detailed breakdown, one row per run, for plots/fig_mpi.py.
+// Detailed breakdown, one row per run, for plots/fig_comparison.py and plots/fig_cluster.py.
 const char* const kTimingFile = "../results/mpi_marry_go_round_timing.csv";
 
 const char* const kTimingHeader =

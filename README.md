@@ -84,7 +84,6 @@ non-dominated-points/
 │   ├── fig_memory.py          # memory.png
 │   ├── fig_worst_case.py      # worst_case.png (antichain against uniform)
 │   ├── fig_ties.py            # ties.png
-│   ├── fig_mpi.py             # mpi_scaling.png, mpi_phases.png, mpi_worst_case.png
 │   ├── fig_mpi_dnc.py         # mpi_dnc_*.png (the distributed MAXIMA2)
 │   ├── fig_cluster.py         # cluster_placement_*.png (one node against several)
 │   ├── fig_comparison.py      # comparison_*.png (all six methods on the same inputs)
@@ -233,8 +232,6 @@ The figure scripts read the CSVs and never time anything themselves; `python3 pl
 | `memory.png` | How much memory does a run add, and does it match what the code allocates? |
 | `worst_case.png` | What does the antichain, where nothing is pruned, cost each algorithm? |
 | `ties.png` | Does MAXIMA2 stay fast when many points share a value? |
-| `mpi_scaling.png` | How does the marry-go-round scale, and how many processes does it need to match one core of MAXIMA2? |
-| `mpi_phases.png`, `mpi_worst_case.png` | Where does the MPI wall time go as P grows, on uniform data and on the antichain? |
 | `mpi_dnc_scaling.png` | How fast are the three distributed MAXIMA2 versions against P, next to the marry-go-round and the sequential MAXIMA2? |
 | `mpi_dnc_speedup.png` | What speed-up do they reach over the sequential MAXIMA2, the baseline a parallel program has to beat? |
 | `mpi_dnc_phases.png` | Where does their time go? |
@@ -369,7 +366,7 @@ Median of ten repetitions, in milliseconds:
 
 ### Parallel
 
-- **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`mpi_scaling.png`, `mpi_phases.png`).
+- **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`comparison_scaling.png`, `comparison_phases_by_p.png`).
 - **Distributed `MAXIMA2` (DnC tree, all-gather, rotation).** All three are faster than the sequential algorithm from two processes on, for 10⁵ points and more. Best speed-up over the sequential `MAXIMA2`, measured in the same session:
 
 | Input | Sequential | Tree (1) | All-gather (2) | Rotation (3) |
