@@ -4,20 +4,29 @@
 // the partial results are combined up a reduction tree.
 //
 // Usage: MPI_FanInOut <dataset_file>
+//
+// Prints one summary line in the common format of the MPI programs and appends
+// the run to ../results/mpi_fan_in_out_benchmark.csv. The tree delivers the
+// result to rank 0, so there is no separate gather phase: the measured region
+// ends when rank 0 has merged its last partner's maxima.
 
 #include <cstdint>
-#include <fstream>
 #include <iostream>
-#include <string>
+#include <optional>
 #include <vector>
 
 #include <mpi.h>
 
 #include "brute_force_maxima.hpp"
+#include "dataset.hpp"
 #include "dominance.hpp"
+#include "mpi_benchmark.hpp"
 #include "mpi_items.hpp"
+#include "point_set.hpp"
 
 namespace {
+
+const char* const kSummaryFile = "../results/mpi_fan_in_out_benchmark.csv";
 
 // Both inputs are individually non-dominated, so only the cross pairs matter.
 std::vector<Item> MergeMaxima(
@@ -102,32 +111,20 @@ int main(int argc, char** argv)
             MPI_Abort(MPI_COMM_WORLD, 1);
         }
 
-        const std::string filename = argv[1];
+        // The shared loader rejects a missing file, a truncated file and
+        // inconsistent points, instead of scattering zeros.
+        const std::optional<PointSet> set = LoadPointSet(argv[1]);
 
-        std::ifstream file(filename);
-
-        if (!file)
+        if (!set)
         {
-            std::cerr << "Could not open dataset: " << filename << std::endl;
-
+            // LoadPointSet has already explained the problem on stderr.
             MPI_Abort(MPI_COMM_WORLD, 1);
         }
 
-        file >> info[0] >> info[1];
+        info[0] = static_cast<uint64_t>(set->dimensions);
+        info[1] = static_cast<uint64_t>(set->points.size());
 
-        if (info[0] == 0)
-        {
-            std::cerr << "Dataset has no dimensions: " << filename << std::endl;
-
-            MPI_Abort(MPI_COMM_WORLD, 1);
-        }
-
-        all_data.resize(static_cast<size_t>(info[0] * info[1]));
-
-        for (auto& value : all_data)
-        {
-            file >> value;
-        }
+        all_data = FlattenItems(set->points, set->dimensions);
     }
 
     MPI_Bcast(info, 2, MPI_UINT64_T, 0, MPI_COMM_WORLD);
@@ -172,6 +169,12 @@ int main(int argc, char** argv)
 
     std::vector<double> local_data(local_points * dimensions);
 
+    PhaseTimes times;
+
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    const double start_time = MPI_Wtime();
+
     MPI_Scatterv(
         all_data.data(),
         send_counts.data(),
@@ -190,10 +193,16 @@ int main(int argc, char** argv)
     // 5. Local maxima
     // ========================================================
 
+    times.scatter = MPI_Wtime() - start_time;
+
+    const double local_start = MPI_Wtime();
+
     const std::vector<Item> local_items =
         UnflattenItems(local_data, local_points, dimensions);
 
     std::vector<Item> local_maxima = BruteForceMaxima(local_items, dimensions);
+
+    times.local = MPI_Wtime() - local_start;
 
     // ========================================================
     // 6. Fan-in over a reduction tree
@@ -214,6 +223,8 @@ int main(int argc, char** argv)
             if (sender < world)
             {
                 int received_count = 0;
+
+                const double receive_start = MPI_Wtime();
 
                 MPI_Recv(
                     &received_count,
@@ -239,13 +250,20 @@ int main(int argc, char** argv)
                     MPI_STATUS_IGNORE
                 );
 
+                // Includes waiting for the partner to finish its own work.
+                times.communication += MPI_Wtime() - receive_start;
+
                 const std::vector<Item> received_maxima = UnflattenItems(
                     received_data,
                     static_cast<size_t>(received_count),
                     dimensions
                 );
 
+                const double cross_start = MPI_Wtime();
+
                 local_maxima = MergeMaxima(local_maxima, received_maxima, dimensions);
+
+                times.cross += MPI_Wtime() - cross_start;
             }
         }
 
@@ -261,6 +279,8 @@ int main(int argc, char** argv)
 
             const std::vector<double> maxima_data =
                 FlattenItems(local_maxima, dimensions);
+
+            const double send_start = MPI_Wtime();
 
             MPI_Request requests[2];
 
@@ -286,11 +306,19 @@ int main(int argc, char** argv)
 
             MPI_Waitall(2, requests, MPI_STATUSES_IGNORE);
 
+            times.communication += MPI_Wtime() - send_start;
+
             break;
         }
 
         step *= 2;
     }
+
+    times.total = MPI_Wtime() - start_time;
+
+    const PhaseTimes critical = CriticalRankTimes(times, rank, world);
+
+    const double imbalance = ImbalanceRatio(times.local, world);
 
     if (rank == 0)
     {
@@ -299,6 +327,14 @@ int main(int argc, char** argv)
         std::cout << "\nInitial number of points: " << num_points << std::endl;
 
         std::cout << "\nFinal maxima: " << local_maxima.size() << std::endl;
+
+        PrintRunSummary(
+            dimensions, num_points, world, critical, imbalance,
+            local_maxima.size());
+
+        AppendSummaryRow(
+            kSummaryFile, dimensions, num_points, world, critical.total,
+            local_maxima.size());
     }
 
     MPI_Finalize();

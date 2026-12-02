@@ -4,8 +4,8 @@
 // The differential test starts at two points and two dimensions, because a
 // single coordinate has no merge step to exercise. That leaves exactly the
 // inputs where the recursion is not really a recursion: no points at all, one
-// point, all points sharing the last coordinate (which sends MAXIMA2 to the
-// brute-force base case), exact duplicates, and a single coordinate. Each of
+// point, all points sharing the last coordinate (which MAXIMA2 solves on the
+// remaining coordinates), exact duplicates, and a single coordinate. Each of
 // them has an obvious answer by hand, so the expected maxima are written out
 // rather than only compared with the baseline -- two implementations agreeing
 // on an empty answer would otherwise look like a pass.
@@ -143,7 +143,7 @@ int main()
                   Point({1.0, 1.0})});
 
     // Every point shares the last coordinate, so the split cannot separate the
-    // set and MAXIMA2 falls back to the brute-force base case.
+    // set and MAXIMA2 solves it on the remaining coordinate.
     ExpectMaxima("one tie group", 2,
                  {Point({1.0, 1.0}), Point({2.0, 1.0}), Point({3.0, 1.0})},
                  {Point({3.0, 1.0})});
@@ -151,6 +151,23 @@ int main()
     ExpectMaxima("all points identical", 2,
                  {Point({2.0, 2.0}), Point({2.0, 2.0}), Point({2.0, 2.0})},
                  {Point({2.0, 2.0}), Point({2.0, 2.0}), Point({2.0, 2.0})});
+
+    // A tie group on the last coordinate that straddles the median: the split
+    // has to move to the edge of the group instead of cutting through it.
+    ExpectMaxima("tie group across the median", 3,
+                 {Point({5.0, 5.0, 0.0}), Point({1.0, 1.0, 1.0}),
+                  Point({2.0, 0.0, 1.0}), Point({0.0, 2.0, 1.0}),
+                  Point({1.0, 1.0, 1.0})},
+                 {Point({5.0, 5.0, 0.0}), Point({1.0, 1.0, 1.0}),
+                  Point({2.0, 0.0, 1.0}), Point({0.0, 2.0, 1.0}),
+                  Point({1.0, 1.0, 1.0})});
+
+    // Tied on the last two coordinates: the reduction to fewer coordinates has
+    // to happen twice, down to a single coordinate.
+    ExpectMaxima("tied on two coordinates", 3,
+                 {Point({1.0, 2.0, 1.0}), Point({3.0, 2.0, 1.0}),
+                  Point({3.0, 2.0, 1.0}), Point({0.0, 2.0, 1.0})},
+                 {Point({3.0, 2.0, 1.0}), Point({3.0, 2.0, 1.0})});
 
     // A chain: only the last point is maximal.
     ExpectMaxima("strict chain", 3,

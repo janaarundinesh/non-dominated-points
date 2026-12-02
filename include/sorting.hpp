@@ -14,3 +14,15 @@ void SortByCoordinate(std::vector<Item>& items, size_t k);
 void SortByLastCoordinate(Item* first, size_t count);
 
 void SortByCoordinate(Item* first, size_t count, size_t k);
+
+// Merges the two adjacent runs [first, first + left) and
+// [first + left, first + count), each sorted by coordinate k, into one run
+// sorted by coordinate k. Linear time. The left run is parked in `scratch`,
+// which must hold at least `left` items. Stable: on equal keys the left run
+// comes first.
+void MergeByCoordinate(
+    Item* first,
+    size_t left,
+    size_t count,
+    size_t k,
+    Item* scratch);

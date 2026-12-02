@@ -1,4 +1,4 @@
-"""Measures the MPI marry-go-round on the worst-case antichain.
+"""Measures an MPI program on the worst-case antichain.
 
 The antichain input is written by `antichain_dataset`, so the MPI rows describe
 exactly the same points the serial worst-case rows were measured on.
@@ -6,16 +6,26 @@ exactly the same points the serial worst-case rows were measured on.
 Two outputs:
 
 * the per-configuration rows for one process count are upserted into the
-  worst-case CSV the serial sweep writes, tagged `mpi_marry_go_round`, which is
-  what the runtime panel plots;
-* every phase of every run is written to the scaling CSV, so the question of
-  which component grows with the process count can be answered from the data.
+  worst-case CSV the serial sweep writes, tagged with the program's label
+  (`--algorithm`, by default `mpi_marry_go_round`);
+* the phases of the repetition with the median wall time are written to the
+  scaling CSV, so the question of which component grows with the process count
+  can be answered from the data, and the phases of a row add up to its total.
 
     python3 scripts/worst_case_mpi_sweep.py \
         --mpi-binary build/MPI_Marrygomethod \
         --dataset-tool build/antichain_dataset \
-        --processes 1 2 4 8 16 \
+        --processes 1 2 4 8 10 \
         --dimensions 5 10 --points 10000 100000
+
+The distributed MAXIMA2 programs are measured the same way, with their own
+label and scaling file:
+
+    python3 scripts/worst_case_mpi_sweep.py \
+        --mpi-binary build/MPI_Maxima2Slab \
+        --dataset-tool build/antichain_dataset --algorithm mpi_maxima2_slab \
+        --scaling-output plots/data/worst_case_mpi_maxima2_slab_scaling.csv \
+        --processes 1 2 4 8 10 --dimensions 5 10 --points 10000 100000
 
 Run from a build configured with -DNDP_ENABLE_MPI=ON.
 """
@@ -23,6 +33,7 @@ Run from a build configured with -DNDP_ENABLE_MPI=ON.
 import argparse
 import csv
 import os
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -43,16 +54,16 @@ COLUMNS = [
     "maxima_fraction",
 ]
 
-ALGORITHM = "mpi_marry_go_round"
-
 PHASES = {
     "total": "median_total_ms",
+    "sort": "median_sort_ms",
     "local": "median_local_ms",
     "cross": "median_crossfilter_ms",
     "comm": "median_communication_ms",
     "barrier": "median_barrier_ms",
     "scatter": "median_scatter_ms",
     "gather": "median_gather_ms",
+    "other": "median_other_ms",
 }
 
 SCALING_COLUMNS = [
@@ -150,6 +161,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpi-binary", required=True)
     parser.add_argument("--dataset-tool", required=True)
+    parser.add_argument("--algorithm", default="mpi_marry_go_round")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
     parser.add_argument("--scaling-output", default=str(DEFAULT_SCALING_OUTPUT))
     parser.add_argument("--processes", type=int, nargs="+", default=[8])
@@ -160,6 +172,9 @@ def main():
         help="which process count is written to the runtime CSV",
     )
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument(
+        "--timeout", type=int, default=300, help="seconds one run may take"
+    )
     parser.add_argument(
         "--dimensions", type=int, nargs="+", default=[5, 6, 7, 8, 9, 10]
     )
@@ -172,8 +187,17 @@ def main():
     scaling_path = Path(args.scaling_output)
 
     # The program writes its own CSVs to ../results relative to the working
-    # directory, so it needs a scratch tree shaped like a checkout.
+    # directory, so it needs a scratch tree shaped like a checkout. It is
+    # removed again however the sweep ends.
     workdir = Path(tempfile.mkdtemp(prefix="ndp_worst_case_"))
+
+    try:
+        run_sweep(args, workdir, output_path, scaling_path)
+    finally:
+        shutil.rmtree(workdir)
+
+
+def run_sweep(args, workdir, output_path, scaling_path):
     (workdir / "datasets").mkdir()
     (workdir / "run" / "results").mkdir(parents=True)
     (workdir / "run" / "build").mkdir()
@@ -204,23 +228,32 @@ def main():
                         check=True,
                         capture_output=True,
                         text=True,
-                        timeout=300,
+                        timeout=args.timeout,
                     )
 
                     samples.append(parse_run(completed.stdout))
 
-                maxima = samples[0]["maxima"]
+                counts = sorted({sample["maxima"] for sample in samples})
 
-                if max(sample["maxima"] for sample in samples) != points:
+                # Every repetition has to return every point: one short run
+                # means either the input is not an antichain or the program
+                # dropped points.
+                if counts != [points]:
                     raise SystemExit(
-                        f"{dimensions}D N={points}: only {maxima} of {points} points "
-                        "are maximal, so the input is not an antichain"
+                        f"{dimensions}D N={points} P={processes}: runs returned "
+                        f"{counts} maxima, expected {points} in every run"
                     )
+
+                maxima = points
+
+                # The phases of the repetition with the median wall time, not
+                # the median of each phase on its own: only one whole run keeps
+                # the phases adding up to the total.
+                ordered = sorted(samples, key=lambda sample: sample["total"])
+                median_run = ordered[(len(ordered) - 1) // 2]
 
                 medians = {
-                    column: statistics.median(
-                        sample[key] * 1000.0 for sample in samples
-                    )
+                    column: median_run[key] * 1000.0
                     for key, column in PHASES.items()
                 }
 
@@ -244,7 +277,7 @@ def main():
                         {
                             "dimensions": dimensions,
                             "num_points": points,
-                            "algorithm": ALGORITHM,
+                            "algorithm": args.algorithm,
                             "median_ms": statistics.median(totals),
                             "min_ms": min(totals),
                             "max_ms": max(totals),

@@ -12,10 +12,10 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    const std::string base_directory = "../DataSets/" + std::string(argv[1]);
-
+    // Same argument as the brute-force driver: the path to the dimension
+    // folder, e.g. ../DataSets/5D_Data, so both suites run on one path.
     return RunBenchmarkSuite(
-        base_directory,
+        argv[1],
         "../results/maxima_benchmark.csv",
         Algorithm::Maxima2
     );

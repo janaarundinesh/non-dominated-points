@@ -35,3 +35,7 @@ __pycache__/
 .venv/
 
 *.log
+
+# Measurements downloaded from the cluster (see CLUSTER.md); their figures may be kept
+cluster_data/*
+!cluster_data/figures/
