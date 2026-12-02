@@ -3,7 +3,7 @@
 # ../results/mpi_marry_go_round_timing.csv, with the wall time split into
 # scatter, local work, cross-filter, communication, barriers, gather and the
 # remainder. The finished file is copied to plots/data/, where
-# plots/fig_mpi.py reads it.
+# plots/fig_comparison.py reads it.
 #
 # The binary writes relative to its working directory ("../results"), so run it
 # from a build directory whose parent is the repository:

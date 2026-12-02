@@ -9,13 +9,13 @@
 // to be filtered against them on d-1 coordinates: the merge step of MAXIMA2,
 // done by the library's FILTER. After the last level rank 0 holds the result.
 //
-// Usage: MPI_Maxima2Tree <dataset_file> [--verify]
+// Usage: MPI_DnC_Tree <dataset_file> [--verify]
 //
 // The measured region starts at a barrier once rank 0 has read the file and
 // ends when rank 0 holds the result; it includes the sort. Every rank waits for
 // its partner inside the receive, so that wait is booked as communication.
-// Results go to ../results/mpi_maxima2_tree_benchmark.csv and
-// ../results/mpi_maxima2_tree_timing.csv. With --verify, rank 0 compares the
+// Results go to ../results/mpi_dnc_tree_benchmark.csv and
+// ../results/mpi_dnc_tree_timing.csv. With --verify, rank 0 compares the
 // result with a sequential computation after the measurement.
 
 #include <cstdint>
@@ -25,7 +25,7 @@
 
 #include <mpi.h>
 
-#include "mpi_maxima2_common.hpp"
+#include "MPI_DnC_Common.hpp"
 #include "sorting.hpp"
 
 int main(int argc, char** argv)
@@ -182,6 +182,7 @@ int main(int argc, char** argv)
     // sort and no filter.
     const PhaseTimes& critical = times;
     const double imbalance = ImbalanceRatio(times.local, world);
+    const double filter_imbalance = ImbalanceRatio(times.cross, world);
     const RunVolume total_volume = SumOverRanks(volume);
 
     int exit_code = 0;
@@ -189,8 +190,9 @@ int main(int argc, char** argv)
     if (rank == 0)
     {
         exit_code = ReportRun(
-            "mpi_maxima2_tree", options, input, current, dimensions_value,
-            num_points, world, critical, imbalance, total_volume);
+            "mpi_dnc_tree", options, input, current, dimensions_value,
+            num_points, world, critical, imbalance, filter_imbalance,
+            total_volume);
     }
 
     MPI_Finalize();

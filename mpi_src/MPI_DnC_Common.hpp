@@ -1,8 +1,8 @@
 #pragma once
 
-// The parts both distributed versions of MAXIMA2 share.
+// The parts the three distributed versions of MAXIMA2 share.
 //
-// Both start like the sequential algorithm: rank 0 sorts the input by the last
+// All three start like the sequential algorithm: rank 0 sorts the input by the last
 // coordinate and cuts it into slabs of consecutive points. A point in a higher
 // slab is then strictly larger on the last coordinate than every point of a
 // lower slab, as long as no group of tied values is cut in two, so the merge of
@@ -10,8 +10,10 @@
 // filtered against the higher slab's on the other d-1 coordinates.
 //
 // Each rank computes the maxima of its slabs with the sequential MAXIMA2 of
-// the library. The two programs differ only in how the slab results are
-// combined (mpi_maxima2_tree.cpp, mpi_maxima2_slab.cpp).
+// the library. The programs differ only in how the slab results are combined:
+// a pairwise merge tree (MPI_DnC_Tree.cpp), one all-gather followed by one
+// filter per slab (MPI_DnC_AllGather.cpp), or slabs rotated between ranks
+// until every pair has met (MPI_DnC_Rotation.cpp).
 
 #include <algorithm>
 #include <cstdint>
@@ -177,6 +179,7 @@ inline void AppendTimingRow(
     int processes,
     const PhaseTimes& times,
     double imbalance,
+    double filter_imbalance,
     const RunVolume& volume,
     uint64_t maxima)
 {
@@ -195,7 +198,8 @@ inline void AppendTimingRow(
     {
         out << "dimensions,num_points,num_processes,total_s,sort_s,scatter_s,"
                "local_s,filter_s,communication_s,barrier_s,gather_s,other_s,"
-               "local_imbalance,local_maxima,exchanged_points,maxima\n";
+               "local_imbalance,local_maxima,exchanged_points,maxima,"
+               "filter_imbalance\n";
     }
 
     out.precision(9);
@@ -206,7 +210,7 @@ inline void AppendTimingRow(
         << times.communication << ',' << times.barrier << ','
         << times.gather << ',' << times.Other() << ',' << imbalance << ','
         << volume.local_maxima << ',' << volume.exchanged_points << ','
-        << maxima << '\n';
+        << maxima << ',' << filter_imbalance << '\n';
 }
 
 // Compares the distributed result with an independent sequential computation,
@@ -305,6 +309,7 @@ inline int ReportRun(
     int processes,
     const PhaseTimes& critical,
     double imbalance,
+    double filter_imbalance,
     const RunVolume& volume)
 {
     std::cout << "\nNumber of processes: " << processes << std::endl;
@@ -320,7 +325,10 @@ inline int ReportRun(
 
     AppendTimingRow(
         "../results/" + name + "_timing.csv", dimensions, num_points,
-        processes, critical, imbalance, volume, maxima.size());
+        processes, critical, imbalance, filter_imbalance, volume,
+        maxima.size());
+
+    std::cout << "filter_imbalance=" << filter_imbalance << std::endl;
 
     if (!options.verify)
     {

@@ -14,7 +14,7 @@
 #
 # Pass them with sbatch, for example:
 #
-#   sbatch --export=ALL,NP="1 2 4 8",REPS=5 jobs/mpi_maxima2.sbatch
+#   sbatch --export=ALL,NP="1 2 4 8",REPS=5 jobs/mpi_dnc.sbatch
 
 NDP_REPO=${SLURM_SUBMIT_DIR:-$(pwd)}
 

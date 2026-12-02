@@ -238,12 +238,16 @@ if(NDP_ENABLE_MPI)
         target_link_libraries(MPI_FanInOut PRIVATE MPI::MPI_CXX nondom)
 
         # Distributed MAXIMA2: slabs of the sorted input, combined by a
-        # pairwise merge tree or by one exchange and a filter on every rank.
-        add_executable(MPI_Maxima2Tree mpi_src/mpi_maxima2_tree.cpp)
-        target_link_libraries(MPI_Maxima2Tree PRIVATE MPI::MPI_CXX nondom)
+        # pairwise merge tree, by one all-gather and a filter on every rank,
+        # or by rotating the slabs between ranks until every pair has met.
+        add_executable(MPI_DnC_Tree mpi_src/MPI_DnC_Tree.cpp)
+        target_link_libraries(MPI_DnC_Tree PRIVATE MPI::MPI_CXX nondom)
 
-        add_executable(MPI_Maxima2Slab mpi_src/mpi_maxima2_slab.cpp)
-        target_link_libraries(MPI_Maxima2Slab PRIVATE MPI::MPI_CXX nondom)
+        add_executable(MPI_DnC_AllGather mpi_src/MPI_DnC_AllGather.cpp)
+        target_link_libraries(MPI_DnC_AllGather PRIVATE MPI::MPI_CXX nondom)
+
+        add_executable(MPI_DnC_Rotation mpi_src/MPI_DnC_Rotation.cpp)
+        target_link_libraries(MPI_DnC_Rotation PRIVATE MPI::MPI_CXX nondom)
 
         # Correctness of the distributed programs. They only ever printed their
         # result, so nothing checked them automatically; each is now run on an
@@ -314,7 +318,7 @@ if(NDP_ENABLE_MPI)
             set_tests_properties(mpi_tie_inputs PROPERTIES
                 FIXTURES_SETUP mpi_tie_inputs)
 
-            foreach(program MPI_Maxima2Tree MPI_Maxima2Slab)
+            foreach(program MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation)
                 foreach(count 1 2 3 5)
                     ndp_add_test(${program}_p${count} 20
                         ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}

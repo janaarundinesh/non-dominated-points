@@ -23,7 +23,7 @@ NP=${NP:-"1 2 4 8 16 32 64 128"}
 DIMS=${DIMS:-"5 10"}
 TESTS=${TESTS:-"5 6 7"}
 
-ndp_require_binaries MPI_Maxima2Tree MPI_Maxima2Slab MPI_Marrygomethod large_benchmark
+ndp_require_binaries MPI_DnC_Tree MPI_DnC_AllGather MPI_DnC_Rotation MPI_Marrygomethod large_benchmark
 ndp_require_datasets "$DIMS" "$TESTS"
 ndp_check_process_counts
 
