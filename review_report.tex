@@ -403,9 +403,41 @@ saying whenever a single number is quoted.
 \section{Parallel brute force: the marry-go-round}
 
 The three older MPI programs distribute brute force: each rank finds the maxima
-of its share, and the shares are then compared with each other. I measured the
-marry-go-round from one to ten processes on the same machine as the sequential
-code.
+of its share, and the shares are then compared with each other. They differ
+only in how the shares meet: the ring passes each rank's maxima around a ring
+of processes in $P-1$ hops (Figure~\ref{fig:algring}), fan-in/fan-out merges
+them pairwise up a binomial tree in $\lceil\log_2P\rceil$ steps
+(Figure~\ref{fig:algfan}), and the marry-go-round splits every share into two
+halves and rotates the $2P$ halves in a round-robin schedule, so that every
+pair of halves from different ranks meets exactly once in $2P-2$ rounds
+(Figure~\ref{fig:algmarry}). All three diagrams are drawn for $P=8$ by
+\code{plots/fig\_algorithms.py}, which also checks that the drawn
+marry-go-round schedule covers all 112 pairs. I measured the marry-go-round
+from one to ten processes on the same machine as the sequential code.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\linewidth]{algorithm_ring.png}
+\caption{Ring method at $P=8$. Panel 3 shows, for each hop and rank, whose
+token that rank is checking.}
+\label{fig:algring}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\linewidth]{algorithm_fan_in_out.png}
+\caption{Fan-in/fan-out at $P=8$: scatter, local brute force, then three levels
+of pairwise merges; rank 0 ends with the result.}
+\label{fig:algfan}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{algorithm_marry_go_round.png}
+\caption{Marry-go-round at $P=8$. Panel 3 lists, for every round, the two
+halves each rank compares; half $h$ comes from rank $\lfloor h/2\rfloor$.}
+\label{fig:algmarry}
+\end{figure}
 
 \begin{figure}[htbp]
 \centering
@@ -459,7 +491,8 @@ maxima of its own slabs with the sequential \code{MAXIMA2}.
         combined in $\lceil\log_2P\rceil$ levels; at each level a rank receives
         the maxima of the next block of slabs and filters its own against them.
         Rank 0 ends with the result. Half of the active ranks drop out at every
-        level, and the last merge runs on rank 0 alone.
+        level, and the last merge runs on rank 0 alone
+        (Figure~\ref{fig:algtree}).
   \item \textbf{B, one filter round} (\code{MPI\_Maxima2Slab}). One
         \code{MPI\_Allgatherv} gives every rank the maxima of all slabs; every
         rank then filters its own slab maxima against the maxima of all higher
@@ -467,8 +500,26 @@ maxima of its own slabs with the sequential \code{MAXIMA2}.
         higher slab, and if the dominating point is not itself a slab maximum,
         a maximum of its slab dominates it and therefore the point as well. The
         lowest slab has the most to filter against, so the input is cut into
-        $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$.
+        $2P$ slabs and rank $r$ owns slabs $r$ and $2P-1-r$; every rank then
+        has $(2P-1-r)+r=2P-1$ slab pairs to filter, 15 at $P=8$
+        (Figure~\ref{fig:algslab}).
 \end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\linewidth]{algorithm_maxima2_tree.png}
+\caption{Distributed \code{MAXIMA2}, version A (merge tree), at $P=8$.}
+\label{fig:algtree}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{algorithm_maxima2_slab.png}
+\caption{Distributed \code{MAXIMA2}, version B (one filter round), at $P=8$.
+Panel 3 marks, for each slab, the higher slabs it is filtered against,
+coloured by the owning rank.}
+\label{fig:algslab}
+\end{figure}
 
 Both are checked beyond the test fixtures: with \code{--verify}, rank 0
 compares the whole result with a sequential computation. Over 612 runs ---
@@ -718,7 +769,9 @@ small-$N$ points carries a conclusion.
         \code{CLUSTER.md} describing copying, submitting, downloading and
         plotting.
   \item Figures: all plotting scripts were replaced by one script per question,
-        driven by \code{plots/make\_figures.py}.
+        driven by \code{plots/make\_figures.py}; \code{plots/fig\_algorithms.py}
+        draws the five parallel programs at $P=8$, and the thesis report has a
+        new section describing them.
 \end{itemize}
 
 \section{Reproducing this}
