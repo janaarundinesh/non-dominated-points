@@ -54,6 +54,11 @@ elseif(MSVC)
     endif()
 endif()
 
+# GCC 8 keeps std::filesystem in a separate library.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+    target_link_libraries(ndp_options INTERFACE stdc++fs)
+endif()
+
 # ----------------------------------------------------------------------------
 # Core library
 # ----------------------------------------------------------------------------

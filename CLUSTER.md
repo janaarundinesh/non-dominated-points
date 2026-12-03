@@ -118,7 +118,7 @@ sbatch jobs/worst_case_mpi.sbatch    # submit after serial has finished, see bel
 
 | Job | Nodes | What it measures | Time limit |
 |---|---|---|---|
-| `build` | 1 | configures and builds in `build/` (Release, `-O3`), runs the 37 tests | 30 min |
+| `build` | 1 | configures and builds in `build/` (Release, `-O3`), runs the 45 tests | 30 min |
 | `serial` | 1, exclusive | `MAXIMA2` and brute force on Test1–Test6; `MAXIMA2` up to 10⁶ points with memory; both algorithms on the antichain | 4 h |
 | `mpi_brute_force` | 1, exclusive | the marry-go-round phase breakdown; then the marry-go-round, ring and fan-in/fan-out at P = 1–10, 12, 16, 20 | 8 h |
 | `mpi_dnc` | 1, exclusive | the three distributed `MAXIMA2` versions at P = 1–10, 12, 16, 20, in 5D and 10D at 10⁴, 10⁵ and 10⁶ points, after a correctness check | 4 h |

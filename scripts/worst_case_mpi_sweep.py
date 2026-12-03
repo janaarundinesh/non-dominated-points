@@ -226,8 +226,9 @@ def run_sweep(args, workdir, output_path, scaling_path):
                         ],
                         cwd=workdir / "run" / "build",
                         check=True,
-                        capture_output=True,
-                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        universal_newlines=True,
                         timeout=args.timeout,
                     )
 
