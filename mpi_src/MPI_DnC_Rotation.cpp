@@ -202,6 +202,7 @@ int main(int argc, char** argv)
     }
 
     const double scatter_start = MPI_Wtime();
+    const double prepare = scatter_start - start_time;
 
     int my_sizes[2] = {0, 0};
 
@@ -343,6 +344,8 @@ int main(int argc, char** argv)
     }
 
     times.total = MPI_Wtime() - start_time;
+
+    ChargeRootPreparation(times, prepare, rank);
 
     const PhaseTimes critical = CriticalRankTimes(times, rank, world);
     const double imbalance = ImbalanceRatio(times.local, world);

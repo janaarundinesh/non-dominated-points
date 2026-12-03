@@ -155,6 +155,31 @@ inline void FilterAgainstHigher(
     lower.resize(survivors);
 }
 
+// Every rank other than 0 enters the scatter right after the start barrier and
+// waits there while rank 0 sorts and packs the send buffer. Without this
+// correction that wait is booked as scatter, and when such a rank turns out to
+// be the critical one its split shows rank 0's sort as communication. The wait
+// is moved to sort, up to the length of rank 0's sort, and the rest of it to
+// buffer copies; the total is unchanged. `prepare` is the time from the start
+// barrier to the start of the scatter, meaningful on rank 0. Collective: every
+// rank must call it, outside the measured region.
+inline void ChargeRootPreparation(PhaseTimes& times, double prepare, int rank)
+{
+    double root[2] = {times.sort, prepare};
+
+    MPI_Bcast(root, 2, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+
+    if (rank == 0)
+    {
+        return;
+    }
+
+    const double wait = std::min(times.scatter, root[1]);
+
+    times.scatter -= wait;
+    times.sort = std::min(root[0], wait);
+}
+
 // Counts that describe the work and the traffic of one run, summed over ranks.
 struct RunVolume {
     uint64_t local_maxima = 0;     // maxima of all slabs before the merge

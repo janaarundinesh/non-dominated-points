@@ -152,7 +152,7 @@ def scaling(programs, sequential, limit):
                 handles.append(handle)
                 labels.append(label)
 
-    figure.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.06))
+    figure.legend(handles, labels, loc="lower center", ncol=3, bbox_to_anchor=(0.5, 1.0))
     note = "Median of the repetitions. Dotted line: the last P that fits on one node, where the packed run is a single-node run."
     figure.text(0.5, -0.01, note, ha="center", color=TEXT_SECONDARY, fontsize=8)
     figure.tight_layout()
