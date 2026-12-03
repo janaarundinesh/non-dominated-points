@@ -2,10 +2,6 @@
 
 comparison_time.png      wall time against N for sequential brute force,
                          sequential MAXIMA2 and the four MPI programs at P = 8.
-comparison_scaling.png   wall time against P for the MPI programs, with both
-                         sequential times as horizontal lines.
-comparison_phases.png    where the wall time of each MPI program goes at P = 8,
-                         for every input.
 comparison_phases_by_p.png
                          the same phases in milliseconds against P: the parts
                          that do not shrink with more processes.
@@ -155,120 +151,13 @@ def time_against_n(sequential, parallel):
     save(figure, "comparison_time.png")
 
 
-def scaling(sequential, parallel):
-    configs = configurations(sequential)
-    dims = sorted({d for d, _ in configs})
-    sizes = sorted({n for _, n in configs})
-    counts = sorted({int(p) for frame in parallel.values() for p in frame.num_processes})
-
-    figure, axes = plt.subplots(len(dims), len(sizes), figsize=(4.0 * len(sizes), 3.4 * len(dims)), squeeze=False, sharex=True)
-
-    for row, d in enumerate(dims):
-        for column, n in enumerate(sizes):
-            axis = axes[row, column]
-
-            for method in PARALLEL:
-                frame = parallel[method]
-                data = frame[(frame.dimensions == d) & (frame.num_points == n)].sort_values("num_processes")
-
-                if data.empty:
-                    continue
-
-                label, color, linestyle, marker = METHODS[method]
-                axis.plot(data.num_processes, data.total, ls=linestyle, marker=marker, color=color, label=label)
-
-            for algorithm in ("maxima2", "brute_force"):
-                label, color, linestyle, _ = METHODS[algorithm]
-                axis.axhline(sequential_time(sequential, algorithm, d, n), color=color, ls=linestyle, lw=1.1, label=label)
-
-            millisecond_axis(axis)
-            axis.set_xticks(counts)
-            axis.set_title(f"{d}D, N = {format_count(n)}")
-
-            if row == len(dims) - 1:
-                axis.set_xlabel("processes P")
-
-            if column == 0:
-                axis.set_ylabel("wall time (ms)")
-
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.07))
-    figure.text(
-        0.5,
-        -0.02,
-        "Horizontal lines: the two sequential programs on one core. "
-        "On a million points the marry-go-round was run only at P = 8 and 10.",
-        ha="center",
-        color=TEXT_SECONDARY,
-        fontsize=8,
-    )
-    figure.tight_layout()
-    save(figure, "comparison_scaling.png")
-
-
-def stacked(axis, positions, frame, width=0.7, shares=False):
+def stacked(axis, positions, frame, width=0.7):
     bottom = np.zeros(len(frame))
-    totals = frame[[f"phase_{key}" for key, _, _ in PHASE_GROUPS]].sum(axis=1).values
 
     for key, label, _ in PHASE_GROUPS:
         values = frame[f"phase_{key}"].values
-
-        if shares:
-            values = values / totals * 100
-
         axis.bar(positions, values, width, bottom=bottom, color=PHASE_GROUP_COLOR[key], label=label, edgecolor="white", linewidth=0.6)
         bottom += values
-
-
-def phases_at_p(sequential, parallel):
-    configs = configurations(sequential)
-    dims = sorted({d for d, _ in configs})
-    sizes = sorted({n for _, n in configs})
-    methods = list(PARALLEL)
-
-    figure, axes = plt.subplots(len(dims), len(sizes), figsize=(3.3 * len(sizes), 3.4 * len(dims)), squeeze=False, sharey=True)
-
-    for row, d in enumerate(dims):
-        for column, n in enumerate(sizes):
-            axis = axes[row, column]
-            rows = []
-
-            for method in methods:
-                frame = parallel[method]
-                match = frame[(frame.dimensions == d) & (frame.num_points == n) & (frame.num_processes == PARALLEL_P)]
-                rows.append(match.iloc[0] if not match.empty else None)
-
-            present = [(i, r) for i, r in enumerate(rows) if r is not None]
-            frame = pd.DataFrame([r for _, r in present])
-            positions = np.array([i for i, _ in present])
-            stacked(axis, positions, frame, shares=True)
-
-            for position, (_, r) in zip(positions, present):
-                axis.text(position, 102, f"{r.total:,.0f} ms" if r.total >= 10 else f"{r.total:.1f} ms", ha="center", va="bottom", fontsize=7)
-
-            axis.set_xticks(range(len(methods)))
-            axis.set_xticklabels(["marry-go-\nround", "tree (1)", "all-\ngather (2)", "rotation\n(3)"], fontsize=7)
-            axis.set_xlim(-0.6, len(methods) - 0.4)
-            axis.set_ylim(0, 112)
-            axis.set_yticks([0, 25, 50, 75, 100])
-            axis.grid(axis="x", visible=False)
-            axis.set_title(f"{d}D, N = {format_count(n)}", pad=12)
-
-            if column == 0:
-                axis.set_ylabel("share of wall time (%)")
-
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.07), fontsize=7.5)
-    figure.text(
-        0.5,
-        1.0,
-        f"P = {PARALLEL_P}; the figure above each bar is the wall time of the run shown (the median of the repetitions).",
-        ha="center",
-        color=TEXT_SECONDARY,
-        fontsize=8,
-    )
-    figure.tight_layout()
-    save(figure, "comparison_phases.png")
 
 
 def phases_against_p(parallel):
@@ -352,8 +241,6 @@ def main():
     sequential, parallel = load()
 
     time_against_n(sequential, parallel)
-    scaling(sequential, parallel)
-    phases_at_p(sequential, parallel)
     phases_against_p(parallel)
     brute_force_work(sequential)
 

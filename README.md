@@ -238,8 +238,7 @@ The figure scripts read the CSVs and never time anything themselves; `python3 pl
 | `mpi_dnc_volume.png` | How much does the merge have to handle as P grows, and how evenly is the filter work spread? |
 | `mpi_dnc_worst_case.png` | How do all four parallel programs behave on the antichain? |
 | `comparison_time.png` | How do all six methods compare on the same inputs, sequential and MPI at P = 8? |
-| `comparison_scaling.png` | How does each MPI program's time change with P, next to both sequential programs? |
-| `comparison_phases.png`, `comparison_phases_by_p.png` | What makes each MPI program slow: which phase grows, which does not shrink? |
+| `comparison_phases_by_p.png` | What makes each MPI program slow: which phase grows, which does not shrink? |
 | `comparison_work.png` | Why is brute force slow: is its time proportional to N times the number of maxima? |
 
 The CSVs are machine-dependent and not tracked; regenerate them with the commands in *Reproducing every measurement and figure* below. The comparison of all six methods, and the evidence for why each is slow or fast, is in [comparison_report.pdf](comparison_report.pdf) (source: [comparison_report.tex](comparison_report.tex)).
@@ -366,7 +365,7 @@ Median of ten repetitions, in milliseconds:
 
 ### Parallel
 
-- **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`comparison_scaling.png`, `comparison_phases_by_p.png`).
+- **Marry-go-round (distributed brute force).** It never reaches one core of `MAXIMA2` at up to ten processes. Its speed-up over its own one-process run is superlinear, because each rank's work falls as (N/P)², and it is capped by the cross-filter between the shares (`mpi_dnc_scaling.png`, `comparison_phases_by_p.png`).
 - **Distributed `MAXIMA2` (DnC tree, all-gather, rotation).** All three are faster than the sequential algorithm from two processes on, for 10⁵ points and more. Best speed-up over the sequential `MAXIMA2`, measured in the same session:
 
 | Input | Sequential | Tree (1) | All-gather (2) | Rotation (3) |

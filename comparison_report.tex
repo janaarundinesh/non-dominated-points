@@ -225,14 +225,6 @@ distributed versions come in.
 
 \subsection{Marry-go-round: fast against brute force, slow against \MAXIMA}
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{comparison_scaling.png}
-\caption{Wall time of the four MPI programs against the number of
-processes, with both sequential programs as horizontal lines.}
-\label{fig:scaling}
-\end{figure}
-
 \paragraph{Why it beats brute force by more than $P$.} Its one-process run
 matches sequential brute force to within 2.2\,\% on every input (14.50
 against 14.82\,s in 10D, $10^5$ points), so the comparison is fair. At ten
@@ -320,15 +312,7 @@ The all-gather version cuts the input into $2P$ slabs, gives process $r$ slabs
 $r$ and $2P-1-r$, and replaces the tree with one round. After one all-gather,
 every process holds all slab maxima and filters its own two slabs against all
 higher slabs at the same time. The third column of Figure~\ref{fig:phasesp}
-and Figure~\ref{fig:phases} show the trade.
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{comparison_phases.png}
-\caption{Share of the wall time per phase at $P=8$, for every input; the
-number above each bar is its wall time.}
-\label{fig:phases}
-\end{figure}
+shows the trade.
 
 \begin{itemize}
   \item \textbf{For it: the merge runs on all processes, evenly.} There is no
